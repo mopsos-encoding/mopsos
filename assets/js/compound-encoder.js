@@ -5,7 +5,7 @@
 (function () {
   "use strict";
   const E = window.CompoundEngine;
-  const { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, loadTranslations } = window.EncoderKit;
+  const { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations } = window.EncoderKit;
   const translations = createTranslations($("lines"));
   let D = null, ix = null;
   const CATS = [["n", "noun"], ["a", "adjective"], ["a/n", "adjective or noun"], ["v", "verb"], ["d", "adverb"], ["r", "preposition"], ["m", "numeral"], ["p", "pronoun"], ["u", "uncertain"]];
@@ -23,7 +23,7 @@
       rebuildDerived();
       if (kinds.has("ent") || kinds.has("att")) classifyAll();
       populateTexts();
-      renderReader();
+      if (kinds.has("txt")) refreshText(); else renderReader();
       renderCounts();
       if (panelOpen("panelEntries")) renderEntries();
       if (panelOpen("panelExport")) renderExport();
@@ -76,7 +76,23 @@
     store.att.forEach((a) => doneKeys.add(doneKey(a.work, a.book, a.line, a.form)));
   }
   /* ---- texts ---------------------------------------------------------- */
-  const pasted = () => [...store.txt.values()];
+  // A line of the text can be corrected in the reader; see createLineFixes.
+  const fixes = createLineFixes({
+    rows: store.txt, put: (id, v) => put("txt", id, v), box: $("lines"),
+    text: () => S.text, lines: () => S.lines, redraw: () => { renderReader(true); markCurrent(false); },
+    // An attestation keeps the spelling it was logged with.
+    changed: (li) => {
+      const forms = () => new Set(S.lines[li] ? S.lines[li].toks.map((t) => t.form) : []);
+      const was = forms(), l = S.lines[li];
+      refreshText();
+      const now = forms();
+      const stale = [...store.att.values()].filter((a) => a.doc === S.text.id && String(a.book) === String(bookOf(l)) && String(a.line) === String(l.n) && was.has(a.form) && !now.has(a.form)).length;
+      return stale ? plural(stale, "attestation") + " logged on it " + (stale === 1 ? "keeps" : "keep") + " the old spelling; see Encoded Compounds." : "";
+    },
+  });
+  const pasted = () => fixes.pasted();
+  // A text pasted as fragments cites each line by its fragment.
+  const bookOf = (l) => l.book || S.text.book;
   const allTexts = () => [...D.texts, ...pasted()];
   function populateTexts() {
     const sel = $("textSel"), cur = S.text ? S.text.id : "";
@@ -92,14 +108,29 @@
   function classifyAll() {
     S.lines.forEach((l) => l.toks.forEach((t) => { t.c = E.classify(ix, t.form, EX); }));
   }
+  // The text as it now reads, corrections included.
+  function setLines() {
+    S.lines = fixes.lines(S.text).map((l) => ({ ...l, toks: E.tokenize(l.s) }));
+    S.flat = [];
+    S.lines.forEach((l, li) => l.toks.forEach((tk, ti) => S.flat.push({ li, ti })));
+    classifyAll();
+  }
+  // A line was corrected, here or by someone else. The open word stays open if
+  // it is still where it was.
+  function refreshText() {
+    const f = S.flat[S.pos], at = tokenAt(S.pos);
+    setLines();
+    S.pos = at ? S.flat.findIndex((x) => x.li === f.li && x.ti === f.ti && S.lines[x.li].toks[x.ti].form === at.t.form) : -1;
+    if (at && S.pos < 0) { F = null; renderDesk(); }
+    renderReader(true);
+    markCurrent(false);
+  }
   function loadText(id, pos) {
     const t = allTexts().find((x) => x.id === id) || D.texts[1];
     S.text = t;
     S.rendered = null;
-    S.lines = t.lines.map(([n, s]) => ({ n, s, toks: E.tokenize(s) }));
-    S.flat = [];
-    S.lines.forEach((l, li) => l.toks.forEach((tk, ti) => S.flat.push({ li, ti })));
-    classifyAll();
+    fixes.forget();
+    setLines();
     S.pos = -1;
     $("textSel").value = t.id;
     renderReader();
@@ -112,7 +143,7 @@
   }
   const tokenAt = (p) => { const f = S.flat[p]; return f ? { l: S.lines[f.li], t: S.lines[f.li].toks[f.ti] } : null; };
   function stateOf(l, t) {
-    if (doneKeys.has(doneKey(S.text.work, S.text.book, l.n, t.form))) return "done";
+    if (doneKeys.has(doneKey(S.text.work, bookOf(l), l.n, t.form))) return "done";
     if (store.not.has(hash(t.c.k))) return "skip";
     if (t.c.kind === "new" || t.c.kind === "known" || t.c.kind === "check") return t.c.kind;
     return "";
@@ -146,6 +177,8 @@
     if (c.check) bits.push(c.check + " to check");
     bits.push(c.done + " logged");
     if (c.skip) bits.push(c.skip + " set aside");
+    const doubts = S.lines.filter((l) => l.flag).length;
+    if (doubts) bits.push(plural(doubts, "reading") + " to check");
     $("tally").textContent = bits.join(" · ");
     const bulk = $("bulk");
     bulk.hidden = !c.known;
@@ -160,18 +193,19 @@
         const cls = wordClass(l, t, li, ti);
         if (/ (new|known|check)/.test(cls)) any = true;
         out += esc(l.s.slice(p, t.start));
-        out += '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">' + esc(t.form) + "</span>";
+        out += '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">' + esc(l.s.slice(t.start, t.end)) + "</span>";
         p = t.end;
       });
       out += esc(l.s.slice(p));
-      const onScreen = !(S.onlyTodo && !any);
-      if (onScreen) html += '<div class="enc-ln"><span class="enc-no">' + esc(l.n) + '</span><span class="enc-tx">' + out + "</span></div>";
+      const onScreen = !(S.onlyTodo && !any && !l.flag);
+      if (onScreen) html += fixes.row(l, li, out);
       html += translations.after(S.text.id, S.lines, li, onScreen);
     });
     box.innerHTML = html || '<p class="help">Every flagged word in this text is dealt with. Clear the filter to read the whole text and click anything that was missed.</p>';
     S.lines.forEach((l) => l.toks.forEach((t) => { t.el = null; }));
     box.querySelectorAll(".w").forEach((el) => { S.lines[+el.dataset.l].toks[+el.dataset.t].el = el; });
     S.rendered = S.text.id + "|" + S.onlyTodo;
+    fixes.reopen();
   }
   // Repainting classes leaves the DOM in place; rebuilding thousands of spans
   // after every save is what makes a long text feel heavy.
@@ -253,7 +287,7 @@
   }
   function makeForm(l, t) {
     const c = t.c;
-    const att = { work: S.text.work, book: S.text.book, line: l.n, form: t.form, star: false, doc: S.text.id };
+    const att = { work: S.text.work, book: bookOf(l), line: l.n, form: t.form, star: false, doc: S.text.id };
     if (c.local) return catalogueForm([{ lemma: c.local.lemma, entry: c.local }], att, c);
     if (c.kind === "known" || c.kind === "check") return catalogueForm(c.items, att, c);
     const word = c.kind === "new" ? c.headword : (c.lemma ? c.lemma.lemma : E.citeAccent(t.form));
@@ -287,7 +321,7 @@
   function contextHtml() {
     if (!F.att || F.typed || !S.flat[S.pos] || F.att.doc !== S.text.id) return "";
     const f = S.flat[S.pos], l = S.lines[f.li], t = l.toks[f.ti];
-    return '<p class="enc-ctx">' + esc(l.s.slice(0, t.start)) + "<mark>" + esc(t.form) + "</mark>" + esc(l.s.slice(t.end)) + "</p>";
+    return '<p class="enc-ctx">' + esc(l.s.slice(0, t.start)) + "<mark>" + esc(l.s.slice(t.start, t.end)) + "</mark>" + esc(l.s.slice(t.end)) + "</p>";
   }
   const catOptions = (v) => '<option value=""></option>' + CATS.map(([k, l]) => '<option value="' + esc(k) + '"' + (k === v ? " selected" : "") + ">" + esc(l) + "</option>").join("");
   const subOptions = (v) => SUBS.map((s) => '<option value="' + esc(s) + '"' + (s === v ? " selected" : "") + ">" + esc(s || "(none)") + "</option>").join("");
@@ -408,7 +442,7 @@
     foot.innerHTML = '<div class="btn-row"><button type="button" class="btn" id="primary">' + label + "</button>" +
       (F.att && !F.typed && F.att.doc === (S.text && S.text.id) ? '<button type="button" class="btn btn-warn" id="notBtn">Not a compound</button>' : "") +
       '<button type="button" class="btn btn-warn" id="skipBtn">Skip</button></div>' +
-      '<p class="help enc-keys"><kbd>Enter</kbd> ' + esc(label.toLowerCase()) + (F.mode === "new" && !pending && F.props.length ? " · <kbd>1</kbd>–<kbd>" + F.props.length + "</kbd> suggestion" : "") + " · <kbd>X</kbd> not a compound · <kbd>N</kbd> skip · <kbd>B</kbd> back</p>";
+      '<p class="help enc-keys"><kbd>Enter</kbd> ' + esc(label.toLowerCase()) + (F.mode === "new" && !pending && F.props.length ? " · <kbd>1</kbd>–<kbd>" + F.props.length + "</kbd> suggestion" : "") + " · <kbd>X</kbd> not a compound · <kbd>N</kbd> skip · <kbd>B</kbd> back · <kbd>E</kbd> edit the line</p>";
     if (opts.focusPrimary && matchMedia("(min-width: 901px)").matches) $("primary").focus({ preventScroll: true });
     if (opts.focusId) {
       const el = $(opts.focusId);
@@ -751,16 +785,10 @@
     const title = $("pTitle").value.trim(), work = $("pWork").value.trim(), book = $("pBook").value.trim() || "1";
     const err = (m) => { $("pErr").textContent = m; $("pErr").hidden = !m; };
     if (!work) return err("Give the work name, as it should appear in the attestations.");
-    let n = parseInt($("pStart").value, 10); if (!isFinite(n)) n = 1;
-    const lines = [];
-    $("pText").value.split(/\r?\n/).forEach((raw) => {
-      const s = raw.trim(); if (!s) return;
-      const m = s.match(/^(\d+[a-z]?)[.:)\s]+(.*)$/);
-      if (m) { lines.push([m[1], m[2]]); n = parseInt(m[1], 10) + 1; } else { lines.push([String(n), s]); n++; }
-    });
+    const lines = parsePasted($("pText").value, $("pStart").value);
     if (!lines.some(([, s]) => E.hasGreek(s))) return err("Paste some Greek text first.");
     const size = new Blob([JSON.stringify(lines)]).size;
-    if (size > 200000) return err("That text is too long for one entry. Split it into parts of about 3,000 lines.");
+    if (size > 400000) return err("That text is too long for one entry. Split it into parts of about 3,000 lines.");
     const id = "p" + hash(title + work + book + Date.now()).slice(0, 10);
     const row = { id, group: "Pasted", title: title || work + " " + book, work, book, lines };
     put("txt", id, row);
@@ -782,7 +810,7 @@
     bulkArmed = false; clearTimeout(bulkTimer);
     const undos = list.map(({ l, t }) => {
       const it = t.c.local ? { lemma: t.c.local.lemma, entry: t.c.local } : t.c.items[0];
-      return logAtt(it.lemma, { work: S.text.work, book: S.text.book, line: l.n, form: t.form, star: t.c.via === "derivative" || itemInferred(it), doc: S.text.id });
+      return logAtt(it.lemma, { work: S.text.work, book: bookOf(l), line: l.n, form: t.form, star: t.c.via === "derivative" || itemInferred(it), doc: S.text.id });
     });
     refreshDone(); renderCounts();
     toast("Logged " + plural(list.length, "attestation"), () => { undos.forEach((u) => u()); refreshDone(); renderReader(); renderCounts(); });
@@ -891,6 +919,7 @@
     if (k === "x") { ev.preventDefault(); markNot(); }
     else if (k === "n") { ev.preventDefault(); goNext(1); }
     else if (k === "b") { ev.preventDefault(); goNext(-1); }
+    else if (k === "e" && S.flat[S.pos]) { ev.preventDefault(); fixes.edit(S.flat[S.pos].li); }
     else if (/^[1-6]$/.test(ev.key) && F && F.mode === "new" && F.props[+ev.key - 1]) {
       ev.preventDefault(); fillAna(F, 0, F.props[+ev.key - 1]); renderDesk({ focusPrimary: true });
     }
@@ -1025,7 +1054,7 @@
     $("exportIn").innerHTML =
       '<div class="panel-info"><p class="help" style="margin:0">' + (SHEET_URL ? "Every decision goes to the team sheet as you make it, so nothing here needs sending." : "Your work is kept in this browser only. Save a backup at the end of each session and send it to the MoPSoS team; it also moves your work to another computer.") + ' To add the rows to the site, append them to the matching files in <code>assets/data/ncompounds/</code>, then run <code>python3 scripts/build_corpus.py</code>.</p>' +
       (inc ? '<p class="cmp-warn" style="margin:.5rem 0 0">' + plural(inc, "compound is", "compounds are") + " missing a member or a + in the segmentation. They export as they stand; check them under Encoded Compounds.</p>" : "") + "</div>" +
-      '<div class="card"><h2>1. Backup</h2><p class="help" style="margin-top:-.35rem;">A backup file holds every compound, attestation, note and pasted text. Restoring one adds it to what is here.</p>' +
+      '<div class="card"><h2>1. Backup</h2><p class="help" style="margin-top:-.35rem;">A backup file holds every compound, attestation, note, pasted text and correction to a text. Restoring one adds it to what is here.</p>' +
       '<div class="btn-row"><button class="btn" id="backupBtn">Save backup</button><button class="btn btn-warn" id="restoreBtn">Restore a backup</button></div></div>' +
       cards.replace(/<h2>(\d)\. /g, (m, n) => "<h2>" + (+n + 1) + ". ") +
       '<p class="fig-caption">Catalogue built from ' + ix.items.size.toLocaleString("en-US") + " headwords on " + esc(D.built) + ". Hymns, Theogony, Works and Days and Shield: Evelyn-White's 1914 Loeb text and translation via the Perseus Digital Library (CC BY-SA).</p>";
@@ -1056,7 +1085,7 @@
       (o.att || []).forEach(([id, v]) => { put("att", id, v); n++; });
       (o.not || []).forEach(([id, v]) => { putNot(id, v); n++; });
       (o.txt || []).forEach(([id, v]) => { put("txt", id, v); n++; });
-      rebuildDerived(); classifyAll(); populateTexts(); renderCounts(); renderExport();
+      rebuildDerived(); populateTexts(); refreshText(); renderCounts(); renderExport();
       toast("Restored " + plural(n, "item"));
     } catch (e) { toast("That file is not a backup from this page."); }
   });

@@ -187,6 +187,17 @@
         list.forEach((a) => ix.stems.get(s).push({ ...a, from: k }));
       }
     });
+    // Each verb's infinitives, for the variant readings.
+    ix.byLemma = new Map();
+    const byLemma = (k, a, form) => {
+      if (!a.lemma) return;
+      if (!ix.byLemma.has(a.lemma)) ix.byLemma.set(a.lemma, []);
+      const list = ix.byLemma.get(a.lemma);
+      if (!list.some((x) => x.k === k && x.tense === a.tense && x.voice === a.voice))
+        list.push({ k, form: form || k, tense: a.tense, voice: a.voice, conj: a.conj, morph: a.morph, shape: a.shape, n: a.n || 0 });
+    };
+    ix.known.forEach((list, k) => list.forEach((a) => byLemma(k, a)));
+    ix.middle.forEach((list, k) => list.forEach((a) => byLemma(k, a, a.form)));
     Object.entries(inf.others).forEach(([k, n]) => ix.others.set(k, n));
     Object.entries(inf.partial).forEach(([k, a]) => ix.partial.set(k, a));
     lexicon.lemmas.forEach(([lemma, pos, , , , n]) => { if (pos === "v") ix.verbs.push({ lemma, key: strip(lemma), n }); });
@@ -437,7 +448,114 @@
     return !!p.lemma && strip(p.lemma).slice(0, 2) === k.slice(0, 2);
   }
 
-  const api = { MIDDLE_TAG, MIDDLE_NUM, isMiddle, middleClass, accentFromEnd, TAGS, endingClass, endingTag, endingOptions, endingSyllables, stemShape, scan, syllables, buildIndex, guess, classify, strip };
+  /* ---- overlength ------------------------------------------------------ */
+  /* A syllable is overlong when its rime holds more than two morae: a long vowel
+   * or diphthong (two) or a short one (one), and one more for each consonant that
+   * closes it. Inside the word the last consonant before a vowel opens the next
+   * syllable; ζ ξ ψ are two. At the end of the word the next word decides: before
+   * a vowel the final consonant moves over to it, so the overlength is avoided;
+   * before a consonant it closes the syllable; at the end of the verse the final
+   * syllable is extrametrical and does not count. A word that once began with
+   * digamma counts as a consonant, which this cannot see, so "avoided" needs a
+   * look. α, ι and υ with no circumflex, subscript or length mark are of unknown
+   * length, so overlength there is only possible.
+   * Returns { status, syl, morae, cause, sure }: status is "overlong",
+   * "extrametrical", "avoided" or "none"; syl counts from the end (1 = last);
+   * cause names what closes the syllable: nasal, liquid, sibilant, stop or
+   * cluster. Stop plus liquid inside a word closes the syllable only if split.
+   * within: look no further back than this many syllables from the end, so that
+   * overlength in the stem is not put down to the ending. */
+  const TWO = { ζ: ["σ", "δ"], ξ: ["κ", "σ"], ψ: ["π", "σ"] };
+  const STOP_C = "πβφτδθκγχ", LIQ_C = "λρ", NAS_C = "μν";
+  function closer(coda, after) {
+    if (coda.length > 1) return "cluster";
+    const c = coda[0];
+    if (NAS_C.includes(c) || (c === "γ" && after && "κγχξ".includes(after))) return "nasal";
+    if (LIQ_C.includes(c)) return "liquid";
+    if (c === "σ") return "sibilant";
+    return "stop";
+  }
+  function nuclei(word) {
+    const L = letters(word), out = [];
+    let i = 0;
+    while (i < L.length && !VOWEL.includes(L[i].ch)) i++;
+    while (i < L.length) {
+      const a = L[i], b = L[i + 1];
+      const two = b && DIPH.has(a.ch + b.ch) && !b.marks.includes("̈");
+      const marks = a.marks + (two ? b.marks : "");
+      // 2 long, 1 short, 0 not known
+      const len = two || "ηω".includes(a.ch) || /[͂̄ͅ]/.test(marks) ? 2 : "εο".includes(a.ch) || marks.includes("̆") ? 1 : 0;
+      i += two ? 2 : 1;
+      const cons = [];
+      while (i < L.length && !VOWEL.includes(L[i].ch)) { cons.push(...(TWO[L[i].ch] || [L[i].ch])); i++; }
+      out.push({ len, cons });
+    }
+    return out;
+  }
+  function overlength(form, next, verseEnd, within) {
+    const N = nuclei(form), nextOpen = next === undefined ? null : opensWith(next);
+    // An unmarked α, ι or υ straight before -σθαι is short: μνήσα-σθαι, ἵστα-σθαι,
+    // δείκνυ-σθαι. A long one carries its circumflex (ὁρᾶσθαι, φθῖσθαι).
+    const mid = /[αιυ]σθ(αι)?$/.exec(strip(form));
+    if (mid) { const s = N[N.length - (mid[1] ? 2 : 1)]; if (s && s.len === 0) s.len = 1; }
+    const nextFirst = next ? (letters(next)[0] || {}).ch : "";
+    let found = null, final = null;
+    N.forEach((s, i) => {
+      const last = i === N.length - 1, syl = N.length - i;
+      let coda, sure = s.len > 0;
+      if (!last) {
+        coda = s.cons.slice(0, -1);
+        // stop plus liquid or nasal can stay together as the next onset
+        if (s.cons.length === 2 && STOP_C.includes(s.cons[0]) && (LIQ_C + NAS_C).includes(s.cons[1])) sure = false;
+      } else coda = s.cons;
+      const morae = (s.len || 1) + coda.length;
+      const over = morae > 2 || (s.len === 0 && coda.length >= 1);
+      if (!last) {
+        if (over && !found && !(within && syl > within)) found = { status: "overlong", syl, morae: s.len ? morae : morae + 1, cause: closer(coda, s.cons[coda.length]), sure: sure && s.len > 0 };
+        return;
+      }
+      if (!over || !coda.length) { final = { status: "none", syl, morae, cause: "", sure: true }; return; }
+      const full = { syl, morae: s.len ? morae : morae + 1, cause: closer(coda, nextFirst), sure: s.len > 0 };
+      if (verseEnd) final = { status: "extrametrical", ...full };
+      else if (nextOpen === null) final = { status: "", ...full, sure: false };         // no context: cannot tell
+      else if (nextOpen === 0) {
+        // the final consonant opens the next word's first syllable
+        const left = coda.slice(0, -1), m = (s.len || 1) + left.length;
+        final = m > 2 || (s.len === 0 && left.length) ? { status: "overlong", ...full, morae: s.len ? m : m + 1, cause: closer(left, coda[coda.length - 1]) }
+          : { status: "avoided", ...full };
+      } else final = { status: "overlong", ...full };
+    });
+    // overlength inside the word comes first; then the final syllable
+    if (found) return found;
+    return final || { status: "none", syl: 0, morae: 0, cause: "", sure: true };
+  }
+
+  /* ---- not an infinitive ---------------------------------------------- */
+  // What a word set aside as not an infinitive most likely is, from its ending,
+  // its accent and the corpus. "" when there is nothing to go on.
+  function notKind(ix, form) {
+    const k = strip(form), acc = accentFromEnd(form);
+    if (PARTICIPLE.test(k) || (/μεναι$/.test(k) && acc === 2)) return "participle";
+    if (/(?:[σξψ]αι|ναι|[λρ]αι)$/.test(k) && acc === 3) return "imperative";
+    if (PLURAL_VERB.test(k)) return "finite";
+    // A verb's form list holds its infinitives too, so only a word no verb has says anything.
+    const hits = (ix && ix.cix.formTo.get(k)) || [];
+    if (hits.length && hits.every((e) => e.pos !== "v")) return "noun";
+    return "";
+  }
+
+  /* ---- the verb's other infinitives ------------------------------------ */
+  // Other infinitives of one verb in the corpus, for a variant reading: the same
+  // tense and voice first, then the most frequent. Forms are unaccented.
+  function otherInfinitives(ix, lemma, k, tense, voice) {
+    const list = (ix.byLemma && ix.byLemma.get(lemma)) || [];
+    return list.filter((a) => a.k !== k)
+      .map((a) => ({ ...a, near: (a.tense === tense ? 2 : 0) + (isMiddle(a.voice) === isMiddle(voice) ? 1 : 0) }))
+      .sort((a, b) => b.near - a.near || b.n - a.n);
+  }
+
+  const api = { MIDDLE_TAG, MIDDLE_NUM, isMiddle, middleClass, accentFromEnd, TAGS, endingClass, endingTag, endingOptions, endingSyllables, stemShape, scan, syllables, buildIndex, guess, classify, strip,
+    overlength, notKind, otherInfinitives };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.InfinitiveEngine = api;
 })(typeof window !== "undefined" ? window : globalThis);

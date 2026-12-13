@@ -572,10 +572,13 @@
   }
 
   /* ---- tokens --------------------------------------------------------- */
-  const WORD = /[Ͱ-Ͽἀ-῿̀-ͯ]+/g;
+  // Letters an editor restored stand in square brackets inside the word, and half
+  // brackets may be written as curly braces. They are part of the word; its form is
+  // kept without them, and without the dot under a doubtful letter.
+  const WORD = /[Ͱ-Ͽἀ-῿̀-ͯ]+(?:[\[\]{}]+[Ͱ-Ͽἀ-῿̀-ͯ]+)*/g;
   function tokenize(line) {
     const out = []; let m; WORD.lastIndex = 0;
-    while ((m = WORD.exec(line))) out.push({ form: m[0], start: m.index, end: m.index + m[0].length });
+    while ((m = WORD.exec(line))) out.push({ form: m[0].normalize("NFD").replace(/[\[\]{}\u0323]/g, "").normalize("NFC"), start: m.index, end: m.index + m[0].length });
     return out;
   }
 

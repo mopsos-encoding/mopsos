@@ -6,14 +6,26 @@
 (function () {
   "use strict";
   const I = window.InfinitiveEngine, C = window.CompoundEngine;
-  const { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, loadTranslations } = window.EncoderKit;
+  const { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations } = window.EncoderKit;
   const translations = createTranslations($("lines"));
   const strip = I.strip;
   const TENSES = [["p", "present"], ["a", "aorist"], ["f", "future"], ["r", "perfect"], ["t", "future perfect"]];
   const VOICES = [["a", "active"], ["p", "passive"], ["m", "middle"], ["e", "mediopassive"]];
   const CONJ = [["t", "thematic"], ["a", "athematic"], ["s", "sigmatic"], ["c", "contract"]];
   const label = (list, v) => (list.find(([k]) => k === v) || ["", v])[1];
-  const COLUMNS = ["work", "book", "verse", "form", "lemma", "tense", "voice", "conjugation", "morpheme", "metrical_shape", "metrical_stem_shape", "uncertain", "note"];
+  // Overlength: a rime of more than two morae (see overlength in infinitive-engine.js).
+  const OVL = [["none", "none"], ["overlong", "overlong"], ["extrametrical", "extrametrical: verse end"], ["avoided", "avoided: consonant to the next word"]];
+  const OVL_CAUSE = [["nasal", "a nasal"], ["liquid", "a liquid"], ["sibilant", "σ"], ["stop", "a stop"], ["cluster", "two consonants"]];
+  // A variant reading in the manuscripts or the editions, and what it would make of the word.
+  const VAR = [["none", "no other reading"], ["yes", "another reading"]];
+  const VAR_SRC = [["mss", "the manuscripts"], ["papyrus", "a papyrus"], ["quotation", "an ancient quotation"], ["conjecture", "an editor's conjecture"]];
+  const VAR_KIND = [["other", "a different infinitive"], ["not", "not an infinitive"], ["spelling", "the same infinitive, spelled differently"]];
+  const SINGLE_MS = { hh2: "The Hymn to Demeter survives in a single manuscript (M), so another reading here is nearly always an editor's conjecture." };
+  // What a word set aside as not an infinitive is instead.
+  const NOT_WHY = [["participle", "a participle"], ["imperative", "an imperative"], ["finite", "another finite form"], ["noun", "a noun or adjective"], ["other", "something else"]];
+  const COLUMNS = ["work", "book", "verse", "form", "lemma", "tense", "voice", "conjugation", "morpheme", "metrical_shape", "metrical_stem_shape", "uncertain", "note",
+    "overlength", "overlength_closed_by", "overlength_syllable", "variant", "variant_source", "variant_1", "variant_1_kind", "variant_2", "variant_2_kind"];
+  const VAR_FIELDS = ["vr", "vrSrc", "v1", "v1k", "v2", "v2k"];
 
   /* ---- store ---------------------------------------------------------- */
   const S = { text: null, lines: [], flat: [], pos: -1, onlyTodo: false, rendered: null };
@@ -22,8 +34,10 @@
   const kit = createStore({
     key: "mopsos-infinitives-v1", kinds: ["inf", "nin", "txt"], url: document.body.dataset.sheetUrl || "",
     ui: () => ({ textId: S.text && S.text.id, onlyTodo: S.onlyTodo, pos: S.pos }),
-    onRemote: () => {
-      learn(); classifyAll(); populateTexts(); renderReader(); renderCounts();
+    onRemote: (kinds) => {
+      learn(); classifyAll(); populateTexts();
+      if (kinds.has("txt")) refreshText(); else renderReader();
+      renderCounts();
       if (panelOpen("panelEntries")) renderEntries();
       if (panelOpen("panelExport")) renderExport();
     },
@@ -37,7 +51,38 @@
   }
 
   /* ---- texts ---------------------------------------------------------- */
-  const pasted = () => [...store.txt.values()];
+  // A line of the text can be corrected in the reader; see createLineFixes.
+  const fixes = createLineFixes({
+    rows: store.txt, put: (id, v) => put("txt", id, v), box: $("lines"),
+    text: () => S.text, lines: () => S.lines, redraw: () => { renderReader(true); markCurrent(false); },
+    changed: lineChanged,
+  });
+  const pasted = () => fixes.pasted();
+  // A text pasted as fragments cites each line by its fragment.
+  const bookOf = (l) => l.book || S.text.book;
+  // A logged infinitive is keyed by its place in the line, so when a correction
+  // moves a word along, its record moves with it. One whose spelling was itself
+  // corrected stays as it was logged.
+  function lineChanged(li) {
+    const old = S.lines[li];
+    const was = old ? old.toks.map((t, ti) => ({ form: t.form, ti, id: tokenId(old, t, ti) })).filter((x) => store.inf.has(x.id)) : [];
+    let lost = 0;
+    refreshText(() => {
+      const now = S.lines[li], taken = new Set(), moves = [];
+      const same = (x, ti) => now && now.toks[ti] && now.toks[ti].form === x.form && !taken.has(ti);
+      was.forEach((x) => { if (same(x, x.ti)) { taken.add(x.ti); x.kept = true; } });
+      was.filter((x) => !x.kept).forEach((x) => {
+        let best = -1;
+        (now ? now.toks : []).forEach((t, ti) => { if (same(x, ti) && (best < 0 || Math.abs(ti - x.ti) < Math.abs(best - x.ti))) best = ti; });
+        if (best < 0) { lost++; return; }
+        taken.add(best);
+        moves.push({ from: x.id, to: tokenId(now, now.toks[best], best), rec: { ...store.inf.get(x.id), ti: best } });
+      });
+      moves.forEach((m) => put("inf", m.from, null));
+      moves.forEach((m) => put("inf", m.to, m.rec));
+    });
+    return lost ? plural(lost, "infinitive") + " logged on it " + (lost === 1 ? "keeps" : "keep") + " the old spelling; see Encoded Infinitives." : "";
+  }
   const allTexts = () => [...TEXTS, ...pasted()];
   function populateTexts() {
     const sel = $("textSel"), cur = S.text ? S.text.id : "";
@@ -61,14 +106,31 @@
       if (MEDIAL_ONLY.has(S.text.id) && !t.c.fromCorpus && !/(?:σθ|σθαι|[χφρ]θαι)$/.test(t.c.k)) t.c = { kind: "plain", k: t.c.k };
     }));
   }
+  // The text as it now reads, corrections included.
+  function setLines() {
+    S.lines = fixes.lines(S.text).map((l) => ({ ...l, toks: C.tokenize(l.s) }));
+    S.flat = [];
+    S.lines.forEach((l, li) => l.toks.forEach((tk, ti) => S.flat.push({ li, ti })));
+    classifyAll();
+  }
+  // A line was corrected, here or by someone else. The open word stays open if
+  // it is still where it was. settle runs once the new lines are in place.
+  function refreshText(settle) {
+    const f = S.flat[S.pos], at = tokenAt(S.pos);
+    setLines();
+    if (settle) settle();
+    S.pos = at ? S.flat.findIndex((x) => x.li === f.li && x.ti === f.ti && S.lines[x.li].toks[x.ti].form === at.t.form) : -1;
+    if (at && S.pos < 0) { F = null; renderDesk(); }
+    renderReader(true);
+    markCurrent(false);
+    renderCounts();
+  }
   function loadText(id, pos) {
     const t = allTexts().find((x) => x.id === id) || TEXTS[1];
     S.text = t;
     S.rendered = null;
-    S.lines = t.lines.map(([n, s]) => ({ n, s, toks: C.tokenize(s) }));
-    S.flat = [];
-    S.lines.forEach((l, li) => l.toks.forEach((tk, ti) => S.flat.push({ li, ti })));
-    classifyAll();
+    fixes.forget();
+    setLines();
     S.pos = -1;
     $("textSel").value = t.id;
     renderReader();
@@ -79,7 +141,7 @@
     if (next >= 0) openPos(next, { scroll: true }); else { S.pos = -1; F = null; renderDesk(); }
   }
   const tokenAt = (p) => { const f = S.flat[p]; return f ? { l: S.lines[f.li], t: S.lines[f.li].toks[f.ti], ti: f.ti } : null; };
-  const tokenId = (l, t, ti) => hash([S.text.id, l.n, ti, t.form].join("|"));
+  const tokenId = (l, t, ti) => hash([S.text.id, l.book ? l.book + "." + l.n : l.n, ti, t.form].join("|"));
   function stateOf(l, t, ti) {
     if (store.inf.has(tokenId(l, t, ti))) return "done";
     if (store.nin.has(hash(t.c.k))) return "skip";
@@ -115,6 +177,8 @@
     if (c.check) bits.push(c.check + " to check");
     bits.push(c.done + " logged");
     if (c.skip) bits.push(c.skip + " set aside");
+    const doubts = S.lines.filter((l) => l.flag).length;
+    if (doubts) bits.push(plural(doubts, "reading") + " to check");
     $("tally").textContent = bits.join(" · ");
     $("bulk").hidden = !c.known;
     if (!bulkArmed) $("bulk").textContent = "Log all " + plural(c.known, "known infinitive");
@@ -128,18 +192,19 @@
         const cls = wordClass(l, t, li, ti);
         if (/ (new|known|check)/.test(cls)) any = true;
         out += esc(l.s.slice(p, t.start));
-        out += '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">' + esc(t.form) + "</span>";
+        out += '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">' + esc(l.s.slice(t.start, t.end)) + "</span>";
         p = t.end;
       });
       out += esc(l.s.slice(p));
-      const onScreen = !(S.onlyTodo && !any);
-      if (onScreen) html += '<div class="enc-ln"><span class="enc-no">' + esc(l.n) + '</span><span class="enc-tx">' + out + "</span></div>";
+      const onScreen = !(S.onlyTodo && !any && !l.flag);
+      if (onScreen) html += fixes.row(l, li, out);
       html += translations.after(S.text.id, S.lines, li, onScreen);
     });
     box.innerHTML = html || '<p class="help">Every flagged word in this text is dealt with. Clear the filter to read the whole text and click anything that was missed.</p>';
     S.lines.forEach((l) => l.toks.forEach((t) => { t.el = null; }));
     box.querySelectorAll(".w").forEach((el) => { S.lines[+el.dataset.l].toks[+el.dataset.t].el = el; });
     S.rendered = S.text.id + "|" + S.onlyTodo;
+    fixes.reopen();
   }
   function renderReader(force) {
     renderTally();
@@ -178,30 +243,107 @@
   function fill(f, a) {
     Object.assign(f, { lemma: a.lemma || "", tense: a.tense || "", voice: a.voice || "", conj: a.conj || "", morph: a.morph || "", shape: a.shape || f.shape || "", stem: a.stem || "", auto: true, autoStem: true });
     f.used = a;
+    autoOverlength(f);
   }
-  function fromRecord(r, ctx, id) {
-    return { id, editing: true, form: r.form, lemma: r.lemma, tense: r.tense, voice: r.voice, conj: r.conj, morph: r.morph, shape: r.shape, stem: r.stem, unc: !!r.unc, note: r.note || "",
-      work: r.work, book: r.book, line: r.line, doc: r.doc, ti: r.ti, props: [], ctx, auto: false, autoStem: false };
+  /* Overlength is worked out from the word, what follows it and whether it ends
+   * the verse; only the ending and the syllable before it are looked at. A form
+   * typed by hand has no context, so its final syllable is left to the encoder. */
+  function overlengthOf(form, at, a) {
+    const within = I.endingSyllables(a.conj, a.tense, a.morph, a.voice) + 1;
+    return at ? I.overlength(form, at.next, at.end, within) : I.overlength(form, undefined, false, within);
   }
+  function autoOverlength(f) {
+    if (f.autoOvl === false) return;
+    const o = overlengthOf(f.form, f.at, f);
+    Object.assign(f, { ovl: o.status, ovlCause: o.status && o.status !== "none" ? o.cause : "", ovlSyl: o.status && o.status !== "none" ? o.syl : "", ovlSure: o.sure, autoOvl: true });
+  }
+  const placeOf = (l, t, ti) => ({ next: t.next, end: ti === l.toks.length - 1 });
+  function fromRecord(r, ctx, id, at) {
+    const f = { id, editing: true, form: r.form, lemma: r.lemma, tense: r.tense, voice: r.voice, conj: r.conj, morph: r.morph, shape: r.shape, stem: r.stem, unc: !!r.unc, note: r.note || "",
+      work: r.work, book: r.book, line: r.line, doc: r.doc, ti: r.ti, props: [], ctx, at: at || null, auto: false, autoStem: false,
+      ovl: r.ovl || "", ovlCause: r.ovlCause || "", ovlSyl: r.ovlSyl || "", autoOvl: false };
+    VAR_FIELDS.forEach((k) => { f[k] = r[k] || ""; });
+    // Logged before overlength was asked: work it out now, as a suggestion.
+    if (r.ovl === undefined && at) { f.autoOvl = true; autoOverlength(f); }
+    return f;
+  }
+  const blankVariant = (f) => { VAR_FIELDS.forEach((k) => { f[k] = ""; }); return f; };
   function formForToken(l, t, ti) {
-    const id = tokenId(l, t, ti), rec = store.inf.get(id), c = t.c;
-    if (rec) return fromRecord(rec, c, id);
+    const id = tokenId(l, t, ti), rec = store.inf.get(id), c = t.c, at = placeOf(l, t, ti);
+    if (rec) return fromRecord(rec, c, id, at);
     const props = c.analyses || I.guess(ix, t.form, { next: t.next });
-    const f = { id, form: t.form, props, shape: I.scan(t.form, t.next), unc: false, note: "", work: S.text.work, book: S.text.book, line: l.n, doc: S.text.id, ti, ctx: c, used: null };
+    const f = blankVariant({ id, form: t.form, props, shape: I.scan(t.form, t.next), unc: false, note: "", work: S.text.work, book: bookOf(l), line: l.n, doc: S.text.id, ti, ctx: c, at, used: null });
     if (props[0]) fill(f, props[0]);
     else {
       const hit = (ix.cix.formTo.get(c.k) || [])[0];
       Object.assign(f, { lemma: hit ? hit.lemma : "", tense: "", voice: "", conj: "", morph: "", stem: "", auto: false, autoStem: true });
+      autoOverlength(f);
     }
     return f;
   }
   function typedForm(value) {
     const form = toGreek(value).trim(), c = I.classify(ix, form, { local: LOCAL });
     const props = c.analyses || I.guess(ix, form, {});
-    const f = { id: null, typed: true, form, props, shape: I.scan(form), unc: false, note: "", work: S.text ? S.text.work : "", book: S.text ? S.text.book : "", line: "", doc: S.text ? S.text.id : "misc", ti: -1, ctx: c, used: null };
+    const f = blankVariant({ id: null, typed: true, form, props, shape: I.scan(form), unc: false, note: "", work: S.text ? S.text.work : "", book: S.text ? S.text.book : "", line: "", doc: S.text ? S.text.id : "misc", ti: -1, ctx: c, at: null, used: null });
     if (props[0]) fill(f, props[0]);
-    else Object.assign(f, { lemma: "", tense: "", voice: "", conj: "", morph: "", stem: "", auto: false, autoStem: true });
+    else { Object.assign(f, { lemma: "", tense: "", voice: "", conj: "", morph: "", stem: "", auto: false, autoStem: true }); autoOverlength(f); }
     return f;
+  }
+
+  /* ---- variant readings ------------------------------------------------ */
+  /* The readings offered for a variant: first the ones the team has chosen most
+   * often for this verb, then its forms logged here (accented), then its other
+   * infinitives in the corpus (unaccented), nearest in tense and voice first. */
+  function rivalList(f) {
+    const k = strip(f.form), out = new Map();
+    const add = (form, about) => { const key = strip(form); if (key && key !== k && !out.has(key)) out.set(key, { form, about }); };
+    if (!f.lemma) return [];
+    const picked = new Map(), logged = [];
+    store.inf.forEach((r) => {
+      if (r.lemma !== f.lemma) return;
+      [r.v1, r.v2].forEach((v) => { if (v) picked.set(v, (picked.get(v) || 0) + 1); });
+      logged.push(r);
+    });
+    [...picked.entries()].sort((a, b) => b[1] - a[1]).forEach(([v, n]) => add(v, "chosen " + plural(n, "time") + " by the team"));
+    logged.forEach((r) => add(r.form, (r.tag || "") + " · logged here"));
+    I.otherInfinitives(ix, f.lemma, k, f.tense, f.voice).forEach((a) =>
+      add(a.form, [I.endingTag(a.conj, a.tense, a.morph, a.voice), label(TENSES, a.tense) + " " + label(VOICES, a.voice), a.shape].filter(Boolean).join(" · ") + " · corpus"));
+    return [...out.values()].slice(0, 30);
+  }
+  // What a reading would make of the word: the same infinitive, another one, or no infinitive.
+  function kindOf(reading) {
+    const form = toGreek(reading).trim();
+    if (!form) return "";
+    const c = I.classify(ix, form, { local: LOCAL });
+    const a = (c.analyses || [])[0] || (c.kind === "plain" ? null : I.guess(ix, form, {})[0]);
+    if (!a) return "not";
+    const same = a.lemma === F.lemma && a.tense === F.tense && I.isMiddle(a.voice) === I.isMiddle(F.voice) && String(a.morph) === String(F.morph);
+    return same ? "spelling" : "other";
+  }
+  function variantHtml() {
+    const yes = F.vr === "yes", note = SINGLE_MS[F.doc];
+    const reading = (i) => {
+      const v = F["v" + i], kd = F["v" + i + "k"];
+      return '<div class="enc-mem" data-var' + (yes ? "" : " hidden") + '>' +
+        '<div class="field"><label for="fV' + i + '"><strong>Reading ' + i + '</strong>' + (i === 2 ? ' <span class="help">if there is a second</span>' : "") + '</label><input type="text" id="fV' + i + '" class="enc-greek" list="varList" value="' + esc(v) + '" autocomplete="off" spellcheck="false"></div>' +
+        '<div class="field" style="grid-column: span 2"><label for="fV' + i + 'k"><strong>That reading is</strong></label><select id="fV' + i + 'k" class="' + (F["autoV" + i] && kd ? "auto" : "") + '">' + options(VAR_KIND, kd) + "</select></div></div>";
+    };
+    return '<div class="word-inline"><div class="enc-sub" style="margin-top:0">Variant reading</div>' +
+      '<div class="enc-mem"><div class="field"><label for="fVar"><strong>Manuscripts and editions</strong></label><select id="fVar">' +
+      options(VAR, F.vr).replace('<option value=""></option>', '<option value="">not checked</option>') + "</select></div>" +
+      '<div class="field" style="grid-column: span 2" data-var' + (yes ? "" : " hidden") + '><label for="fVarSrc"><strong>The other reading comes from</strong></label><select id="fVarSrc">' + options(VAR_SRC, F.vrSrc) + "</select></div></div>" +
+      reading(1) + reading(2) +
+      '<datalist id="varList">' + rivalList(F).map((r) => '<option value="' + esc(r.form) + '" label="' + esc(r.about) + '"></option>').join("") + "</datalist>" +
+      (note ? '<p class="help" style="margin:.3rem 0 0">' + esc(note) + "</p>" : "") + "</div>";
+  }
+  function overlengthHelp() {
+    if (!F.ovl) return F.typed ? "Typed by hand, so the next word is not known: set it yourself." : "";
+    if (F.ovl === "none") return "";
+    const where = F.ovlSyl ? "In " + (F.ovlSyl === 1 ? "the last syllable" : F.ovlSyl === 2 ? "the second syllable from the end" : "syllable " + F.ovlSyl + " from the end") : "";
+    const bits = [where];
+    if (F.autoOvl && F.ovlSure === false) bits.push("only if the vowel is long, or stop and liquid are split");
+    if (F.autoOvl && F.ovl === "avoided") bits.push("unless the next word began with digamma");
+    return bits.filter(Boolean).join("; ");
   }
   function stemFromShape() {
     if (!F.autoStem) return;
@@ -275,7 +417,12 @@
       '<div class="field"><label for="fEnd"><strong>Ending</strong></label><select id="fEnd" class="' + cls(F.morph) + '"' + (I.isMiddle(F.voice) ? " disabled" : "") + ">" + endingHtml(F) + "</select></div>" +
       '<div class="field"><label for="fShape"><strong>Metrical shape</strong></label><input type="text" id="fShape" class="' + (F.shape && (F.auto || F.typed) ? "auto" : "") + '" value="' + esc(F.shape) + '" autocomplete="off" spellcheck="false"></div>' +
       '<div class="field"><label for="fStem"><strong>Stem shape</strong></label><input type="text" id="fStem" class="' + (F.stem && F.auto ? "auto" : "") + '" value="' + esc(F.stem) + '" autocomplete="off" spellcheck="false"></div></div>' +
+      '<div class="enc-mem">' +
+      '<div class="field" style="grid-column: span 2"><label for="fOvl"><strong>Overlength</strong> <span class="help">more than two morae</span></label><select id="fOvl" class="' + (F.autoOvl && F.ovl ? "auto" : "") + '">' + options(OVL, F.ovl) + "</select></div>" +
+      '<div class="field"' + (F.ovl && F.ovl !== "none" ? "" : " hidden") + ' data-ovl><label for="fOvlCause"><strong>Closed by</strong></label><select id="fOvlCause" class="' + (F.autoOvl && F.ovlCause ? "auto" : "") + '">' + options(OVL_CAUSE, F.ovlCause) + "</select></div></div>" +
+      '<p class="help" id="ovlHelp" style="margin:.2rem 0 0">' + esc(overlengthHelp()) + "</p>" +
       '<div class="enc-end"><label class="regex-toggle"><input type="checkbox" id="fUnc"' + (F.unc ? " checked" : "") + '> Uncertain</label></div></div>' +
+      variantHtml() +
       '<div class="word-inline"><div class="enc-sub" style="margin-top:0">Attestation</div><div class="enc-mem">' +
       '<div class="field"><label for="attWork"><strong>Work</strong></label><input type="text" id="attWork" list="workList" value="' + esc(F.work) + '"></div>' +
       '<div class="field"><label for="attBook"><strong>Book or hymn</strong></label><input type="text" id="attBook" value="' + esc(F.book) + '"></div>' +
@@ -286,7 +433,9 @@
     foot.innerHTML = '<div class="btn-row"><button type="button" class="btn" id="primary">' + main + "</button>" +
       (F.typed || F.editing ? "" : '<button type="button" class="btn btn-warn" id="notBtn">Not an infinitive</button>') +
       '<button type="button" class="btn btn-warn" id="skipBtn">Skip</button></div>' +
-      '<p class="help enc-keys"><kbd>Enter</kbd> ' + esc(main.toLowerCase()) + (F.props.length ? " · <kbd>1</kbd>–<kbd>" + F.props.length + "</kbd> suggestion" : "") + " · <kbd>X</kbd> not an infinitive · <kbd>N</kbd> skip · <kbd>B</kbd> back</p>";
+      (F.typed || F.editing ? "" : '<label class="enc-not help" for="notWhy">If not an infinitive, it is <select id="notWhy">' +
+        options(NOT_WHY, I.notKind(ix, F.form)).replace('<option value=""></option>', '<option value="">(optional)</option>') + "</select></label>") +
+      '<p class="help enc-keys"><kbd>Enter</kbd> ' + esc(main.toLowerCase()) + (F.props.length ? " · <kbd>1</kbd>–<kbd>" + F.props.length + "</kbd> suggestion" : "") + " · <kbd>X</kbd> not an infinitive · <kbd>N</kbd> skip · <kbd>B</kbd> back · <kbd>E</kbd> edit the line</p>";
     if (opts.focusPrimary && matchMedia("(min-width: 901px)").matches) $("primary").focus({ preventScroll: true });
     body.scrollTop = 0;
   }
@@ -295,8 +444,15 @@
 
   /* ---- saving --------------------------------------------------------- */
   function record(f, at) {
-    return { work: f.work.trim(), book: String(f.book).trim(), line: String(f.line).trim(), form: f.form, lemma: f.lemma.trim(), tense: f.tense, voice: f.voice, conj: f.conj, morph: f.morph,
-      tag: I.endingTag(f.conj, f.tense, f.morph, f.voice), shape: f.shape, stem: f.stem, unc: f.unc ? 1 : 0, note: f.note.trim(), doc: f.doc, ti: f.ti, at };
+    const r = { work: f.work.trim(), book: String(f.book).trim(), line: String(f.line).trim(), form: f.form, lemma: f.lemma.trim(), tense: f.tense, voice: f.voice, conj: f.conj, morph: f.morph,
+      tag: I.endingTag(f.conj, f.tense, f.morph, f.voice), shape: f.shape, stem: f.stem, unc: f.unc ? 1 : 0, note: f.note.trim(), doc: f.doc, ti: f.ti, at,
+      ovl: f.ovl || "", ovlCause: f.ovl && f.ovl !== "none" ? f.ovlCause || "" : "", ovlSyl: f.ovl && f.ovl !== "none" ? f.ovlSyl || "" : "" };
+    // The variant fields are kept only once someone has looked.
+    if (f.vr) {
+      r.vr = f.vr;
+      if (f.vr === "yes") ["vrSrc", "v1", "v1k", "v2", "v2k"].forEach((k) => { if (f[k]) r[k] = f[k]; });
+    }
+    return r;
   }
   function after(undo, msg) {
     learn(); classifyAll(); renderCounts();
@@ -314,6 +470,17 @@
     if (F.shape && !/^[HL]+$/.test(F.shape)) return showErr("Metrical shapes use H and L only.");
     if (F.stem && !/^(?:[HL]+|0)$/.test(F.stem)) return showErr("Stem shapes use H and L, or 0 for a stem with no vowel.");
     if (!F.work.trim() || !String(F.line).trim()) return showErr("Give the work and line.");
+    if (F.vr === "yes" && !F.v1 && !F.v2) return showErr("Give the other reading, or set Manuscripts and editions back to not checked.");
+    if (F.vr === "yes") {
+      for (const i of [1, 2]) {
+        if (!F["v" + i] || F["v" + i + "k"]) continue;
+        // Enter was pressed before the reading box was left: offer a guess to confirm.
+        const k = kindOf(F["v" + i]), sel = $("fV" + i + "k");
+        F["v" + i + "k"] = k; F["autoV" + i] = true;
+        if (sel) { sel.value = k; sel.classList.add("auto"); }
+        return showErr("Check what reading " + i + " is, then save again.");
+      }
+    }
     const id = F.id || hash([F.work, F.book, F.line, F.form].join("|")), prev = store.inf.get(id) || null;
     put("inf", id, record(F, Date.now()));
     after(() => put("inf", id, prev), "Saved " + F.form);
@@ -323,13 +490,18 @@
     F.lemma = toGreek(v("fLemma")); F.shape = cleanShape(v("fShape")); F.stem = cleanShape(v("fStem"));
     F.work = v("attWork"); F.book = v("attBook"); F.line = v("attLine"); F.note = v("fNote");
     const u = $("fUnc"); F.unc = !!(u && u.checked);
+    if ($("fOvl")) { F.ovl = v("fOvl"); F.ovlCause = v("fOvlCause"); }
+    if ($("fVar")) {
+      F.vr = v("fVar"); F.vrSrc = v("fVarSrc");
+      F.v1 = toGreek(v("fV1")).trim(); F.v1k = v("fV1k"); F.v2 = toGreek(v("fV2")).trim(); F.v2k = v("fV2k");
+    }
   }
   function markNot() {
     const x = tokenAt(S.pos);
     if (!x || !F || F.typed) return;
-    const id = hash(x.t.c.k);
-    put("nin", id, { k: x.t.c.k, form: x.t.form, at: Date.now() });
-    after(() => put("nin", id, null), x.t.form + " will not be flagged again");
+    const id = hash(x.t.c.k), why = $("notWhy") ? $("notWhy").value : "";
+    put("nin", id, why ? { k: x.t.c.k, form: x.t.form, why, at: Date.now() } : { k: x.t.c.k, form: x.t.form, at: Date.now() });
+    after(() => put("nin", id, null), x.t.form + (why ? ", " + label(NOT_WHY, why) + "," : "") + " will not be flagged again");
   }
   function goNext(dir) {
     renderReader();
@@ -356,13 +528,7 @@
     const title = $("pTitle").value.trim(), work = $("pWork").value.trim(), book = $("pBook").value.trim() || "1";
     const err = (m) => { $("pErr").textContent = m; $("pErr").hidden = !m; };
     if (!work) return err("Give the work name, as it should appear in the citations.");
-    let n = parseInt($("pStart").value, 10); if (!isFinite(n)) n = 1;
-    const lines = [];
-    $("pText").value.split(/\r?\n/).forEach((raw) => {
-      const s = raw.trim(); if (!s) return;
-      const m = s.match(/^(\d+[a-z]?)[.:)\s]+(.*)$/);
-      if (m) { lines.push([m[1], m[2]]); n = parseInt(m[1], 10) + 1; } else { lines.push([String(n), s]); n++; }
-    });
+    const lines = parsePasted($("pText").value, $("pStart").value);
     if (!lines.some(([, s]) => /[Ͱ-Ͽἀ-῿]/.test(s))) return err("Paste some Greek text first.");
     const id = "p" + hash(title + work + book + Date.now()).slice(0, 10);
     put("txt", id, { id, group: "Pasted", title: title || work + " " + book, work, book, lines });
@@ -383,7 +549,9 @@
     bulkArmed = false; clearTimeout(bulkTimer);
     const ids = list.map(({ l, t, ti }) => {
       const a = t.c.analyses[0], id = tokenId(l, t, ti);
-      const f = { work: S.text.work, book: S.text.book, line: l.n, form: t.form, lemma: a.lemma, tense: a.tense, voice: a.voice, conj: a.conj, morph: a.morph, shape: a.shape, stem: a.stem, unc: false, note: "", doc: S.text.id, ti };
+      const o = overlengthOf(t.form, placeOf(l, t, ti), a);
+      const f = { work: S.text.work, book: bookOf(l), line: l.n, form: t.form, lemma: a.lemma, tense: a.tense, voice: a.voice, conj: a.conj, morph: a.morph, shape: a.shape, stem: a.stem, unc: false, note: "", doc: S.text.id, ti,
+        ovl: o.status, ovlCause: o.cause, ovlSyl: o.syl };
       put("inf", id, record(f, Date.now()));
       return id;
     });
@@ -399,14 +567,48 @@
     else if (el.id === "fShape") { F.shape = cleanShape(el.value); el.classList.remove("auto"); stemFromShape(); }
     else if (el.id === "fStem") { F.autoStem = false; el.classList.remove("auto"); }
   });
+  // Put the overlength fields back in step with F, after F changed underneath them.
+  function showOverlength() {
+    const s = $("fOvl"), c = $("fOvlCause"), box = body.querySelector("[data-ovl]");
+    if (!s) return;
+    s.value = F.ovl || ""; c.value = F.ovlCause || "";
+    s.classList.toggle("auto", !!(F.autoOvl && F.ovl)); c.classList.toggle("auto", !!(F.autoOvl && F.ovlCause));
+    box.hidden = !F.ovl || F.ovl === "none";
+    $("ovlHelp").textContent = overlengthHelp();
+  }
+  // The analysis changed: the ending may now take up more syllables.
+  const reOverlength = () => { if (F.autoOvl) { autoOverlength(F); showOverlength(); } };
   body.addEventListener("change", (ev) => {
     const el = ev.target;
     if (el.id === "fTense" || el.id === "fConj") {
       F[el.id === "fTense" ? "tense" : "conj"] = el.value;
       el.classList.remove("auto");
-      fillEnding(); stemFromShape();
-    } else if (el.id === "fVoice") { F.voice = el.value; el.classList.remove("auto"); fillEnding(); stemFromShape(); }
-    else if (el.id === "fEnd") { F.morph = el.value; el.classList.remove("auto"); stemFromShape(); }
+      fillEnding(); stemFromShape(); reOverlength();
+    } else if (el.id === "fVoice") { F.voice = el.value; el.classList.remove("auto"); fillEnding(); stemFromShape(); reOverlength(); }
+    else if (el.id === "fEnd") { F.morph = el.value; el.classList.remove("auto"); stemFromShape(); reOverlength(); }
+    else if (el.id === "fOvl") {
+      F.ovl = el.value; F.autoOvl = false;
+      if (!F.ovl || F.ovl === "none") { F.ovlCause = ""; F.ovlSyl = ""; }
+      showOverlength();
+    } else if (el.id === "fOvlCause") { F.ovlCause = el.value; F.autoOvl = false; el.classList.remove("auto"); }
+    else if (el.id === "fVar") {
+      F.vr = el.value;
+      body.querySelectorAll("[data-var]").forEach((x) => { x.hidden = F.vr !== "yes"; });
+      // One manuscript: another reading is an editor's.
+      if (F.vr === "yes" && !F.vrSrc && SINGLE_MS[F.doc]) { F.vrSrc = "conjecture"; $("fVarSrc").value = "conjecture"; }
+    } else if (el.id === "fVarSrc") F.vrSrc = el.value;
+    else if (el.id === "fV1" || el.id === "fV2") {
+      const i = el.id.slice(-1), v = toGreek(el.value).trim(), kind = $("fV" + i + "k");
+      el.value = v; F["v" + i] = v;
+      // Say what the reading would make of the word, unless someone already has.
+      if (!F["v" + i + "k"] || F["autoV" + i]) {
+        F["v" + i + "k"] = kindOf(v); F["autoV" + i] = !!v;
+        kind.value = F["v" + i + "k"]; kind.classList.toggle("auto", !!v);
+      }
+    } else if (el.id === "fV1k" || el.id === "fV2k") {
+      const i = el.id.charAt(2);
+      F["v" + i + "k"] = el.value; F["autoV" + i] = false; el.classList.remove("auto");
+    }
   });
   body.addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-act]"); if (!b || !F) return;
@@ -469,6 +671,7 @@
     if (k === "x") { ev.preventDefault(); markNot(); }
     else if (k === "n") { ev.preventDefault(); goNext(1); }
     else if (k === "b") { ev.preventDefault(); goNext(-1); }
+    else if (k === "e" && S.flat[S.pos]) { ev.preventDefault(); fixes.edit(S.flat[S.pos].li); }
     else if (/^[1-6]$/.test(ev.key) && F && F.props[+ev.key - 1]) { ev.preventDefault(); readFields(); fill(F, F.props[+ev.key - 1]); renderDesk({ focusPrimary: true }); }
   });
   function panelOpen(id) { return !$(id).querySelector(".panel-body").hidden; }
@@ -485,6 +688,17 @@
 
   /* ---- encoded infinitives panel --------------------------------------- */
   let filterDoc = "", confirmDel = null;
+  // Overlength and variant readings, in words, for the table.
+  function extrasOf(r) {
+    const out = [];
+    if (r.ovl && r.ovl !== "none") out.push(label(OVL, r.ovl).split(":")[0] + (r.ovlCause ? " (" + label(OVL_CAUSE, r.ovlCause) + ")" : ""));
+    if (r.vr === "none") out.push("no other reading");
+    else if (r.vr === "yes") {
+      const rd = [1, 2].filter((i) => r["v" + i]).map((i) => r["v" + i] + (r["v" + i + "k"] ? ", " + label(VAR_KIND, r["v" + i + "k"]) : "")).join("; ");
+      out.push("other reading" + (r.vrSrc ? " in " + label(VAR_SRC, r.vrSrc) : "") + (rd ? ": " + rd : ""));
+    }
+    return out;
+  }
   function sorted() {
     return [...store.inf.entries()].filter(([, r]) => !filterDoc || r.doc === filterDoc)
       .sort((a, b) => (a[1].work + a[1].book).localeCompare(b[1].work + b[1].book) || (parseInt(a[1].line, 10) - parseInt(b[1].line, 10)));
@@ -494,7 +708,7 @@
     const titleOf = (d) => { const t = allTexts().find((x) => x.id === d); return t ? (t.group === "Homeric Hymns" ? "Hymn " : "") + t.title : "Typed by hand"; };
     const rows = list.slice(0, 400).map(([id, r]) => '<tr><td class="enc-greek">' + esc(r.form) + '</td><td class="enc-greek">' + esc(r.lemma) + "</td><td>" + esc(label(TENSES, r.tense)) + " " + esc(label(VOICES, r.voice)) +
       '</td><td>' + esc(label(CONJ, r.conj)) + '</td><td><span class="pdg-form">' + esc(r.tag) + "</span></td><td>" + esc(r.shape) + "</td><td>" + esc(r.stem) + "</td><td>" + esc(r.work) + " " + esc(r.book) + "." + esc(r.line) + "</td><td>" +
-      (r.unc ? '<span class="cmp-warn">Uncertain</span> ' : "") + esc(r.note || "") + '</td><td style="white-space:nowrap"><button class="fig-dl" data-edit="' + id + '">Edit</button> <button class="fig-dl" data-del="' + id + '">' + (confirmDel === id ? "Remove it?" : "Remove") + "</button></td></tr>").join("");
+      (r.unc ? '<span class="cmp-warn">Uncertain</span> ' : "") + esc([r.note || ""].concat(extrasOf(r)).filter(Boolean).join(" · ")) + '</td><td style="white-space:nowrap"><button class="fig-dl" data-edit="' + id + '">Edit</button> <button class="fig-dl" data-del="' + id + '">' + (confirmDel === id ? "Remove it?" : "Remove") + "</button></td></tr>").join("");
     const nots = [...store.nin.entries()].sort((a, b) => a[1].k.localeCompare(b[1].k, "el"));
     $("entriesIn").innerHTML =
       '<div class="card"><h2>1. Encoded infinitives</h2><div class="field" style="max-width:340px"><label for="infFilter"><strong>Text</strong></label><select id="infFilter"><option value="">All texts (' + store.inf.size + ")</option>" +
@@ -503,7 +717,7 @@
         (list.length > 400 ? '<p class="help">Showing the first 400 of ' + list.length + ". Choose a text to see the rest.</p>" : "")
         : '<p class="help">Saved infinitives will appear here.</p>') + "</div>" +
       '<div class="card"><h2>2. Marked as not infinitives</h2>' +
-      (nots.length ? '<p class="help">Click a word to start flagging it again.</p><div class="enc-chips">' + nots.map(([id, n]) => '<button type="button" class="fig-dl enc-greek" data-unnot="' + id + '">' + esc(n.form) + "</button>").join("") + "</div>" : '<p class="help">None yet.</p>') + "</div>";
+      (nots.length ? '<p class="help">Click a word to start flagging it again.</p><div class="enc-chips">' + nots.map(([id, n]) => '<button type="button" class="fig-dl enc-greek" data-unnot="' + id + '"' + (n.why ? ' title="' + esc(label(NOT_WHY, n.why)) + '"' : "") + ">" + esc(n.form) + (n.why ? ' <span class="help">' + esc(label(NOT_WHY, n.why)) + "</span>" : "") + "</button>").join("") + "</div>" : '<p class="help">None yet.</p>') + "</div>";
     $("infFilter").onchange = (ev) => { filterDoc = ev.target.value; renderEntries(); };
   }
   $("entriesIn").addEventListener("click", (ev) => {
@@ -528,13 +742,14 @@
   /* ---- export panel ---------------------------------------------------- */
   function rowsForExport() {
     return [...store.inf.values()].sort((a, b) => a.work.localeCompare(b.work) || (parseInt(a.book, 10) - parseInt(b.book, 10)) || (parseInt(a.line, 10) - parseInt(b.line, 10)))
-      .map((r) => [r.work, r.book, r.line, r.form, r.lemma, r.tense, r.voice, r.conj, r.morph, r.shape, r.stem, r.unc ? "1" : "0", r.note || ""]);
+      .map((r) => [r.work, r.book, r.line, r.form, r.lemma, r.tense, r.voice, r.conj, r.morph, r.shape, r.stem, r.unc ? "1" : "0", r.note || "",
+        r.ovl || "", r.ovlCause || "", r.ovlSyl || "", r.vr || "", r.vrSrc || "", r.v1 || "", r.v1k || "", r.v2 || "", r.v2k || ""]);
   }
   function renderExport() {
     const rows = rowsForExport();
     $("exportIn").innerHTML =
-      '<div class="panel-info"><p class="help" style="margin:0">' + (SHEET_URL ? "Every decision goes to the team sheet as you make it, so nothing here needs sending." : "Your work is kept in this browser only. Save a backup at the end of each session and send it to the MoPSoS team.") + " The columns use the same names and codes as <code>morphology.csv</code>.</p></div>" +
-      '<div class="card"><h2>1. Backup</h2><p class="help" style="margin-top:-.35rem;">A backup file holds every infinitive, note and pasted text. Restoring one adds it to what is here.</p>' +
+      '<div class="panel-info"><p class="help" style="margin:0">' + (SHEET_URL ? "Every decision goes to the team sheet as you make it, so nothing here needs sending." : "Your work is kept in this browser only. Save a backup at the end of each session and send it to the MoPSoS team.") + " The columns use the same names and codes as <code>morphology.csv</code>; the overlength and variant columns at the end are this page's own.</p></div>" +
+      '<div class="card"><h2>1. Backup</h2><p class="help" style="margin-top:-.35rem;">A backup file holds every infinitive, note, pasted text and correction to a text. Restoring one adds it to what is here.</p>' +
       '<div class="btn-row"><button class="btn" id="backupBtn">Save backup</button><button class="btn btn-warn" id="restoreBtn">Restore a backup</button></div></div>' +
       '<div class="card"><h2>2. infinitives_encoded.csv</h2><p class="help" style="margin-top:-.35rem;">One row per occurrence. ' + plural(rows.length, "row") + ".</p>" +
       (rows.length ? '<pre class="status enc-pre" id="preRows" tabindex="0">' + esc(csv(rows)) + "</pre>" : "") +
@@ -561,7 +776,7 @@
       if (o.format !== "mopsos-infinitives-backup") throw new Error("format");
       let n = 0;
       ["inf", "nin", "txt"].forEach((k) => (o[k] || []).forEach(([id, v]) => { put(k, id, v); n++; }));
-      learn(); classifyAll(); populateTexts(); renderCounts(); renderExport();
+      learn(); populateTexts(); refreshText(); renderExport();
       toast("Restored " + plural(n, "item"));
     } catch (e) { toast("That file is not a backup from this page."); }
   });

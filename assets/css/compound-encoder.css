@@ -11,6 +11,30 @@
 .enc-ln { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr); gap: .45rem; font-family: var(--greek); font-size: 1.16rem; line-height: 1.62; }
 .enc-no { font-family: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; font-size: .74rem; line-height: 1.95rem; color: var(--muted); text-align: right; user-select: none; }
 .enc-tx { min-width: 0; overflow-wrap: anywhere; }
+/* Correcting a line. Edit lies over the end of the line and shows on hover, so
+   it takes no width from the verse; a flagged line keeps its mark in view. */
+.enc-ln.has-tools { position: relative; }
+.enc-ln.flagged { grid-template-columns: 2.6rem minmax(0, 1fr) auto; }
+.enc-frag { margin: .75rem 0 .1rem 3.05rem; font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: .8rem; font-weight: 700; color: var(--muted); }
+.enc-ln.fixed .enc-no { color: var(--acc-ink); font-weight: 700; cursor: help; }
+.enc-tools, .enc-edit-row { font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.enc-tools { line-height: 1.95rem; }
+.enc-ln:not(.flagged) .enc-tools { position: absolute; top: 0; right: 0; }
+.enc-edit-btn, .enc-flag { border: 0; cursor: pointer; font-family: inherit; font-size: .8rem; font-weight: 600; }
+.enc-edit-btn { background: #fff; color: var(--acc-ink); padding: 0 .1rem 0 .45rem; opacity: 0; }
+.enc-ln:hover .enc-edit-btn, .enc-edit-btn:focus-visible { opacity: 1; }
+.enc-edit-btn:hover, .enc-flag:hover { text-decoration: underline; }
+.enc-flag { background: none; color: var(--warn); padding: 0; }
+.enc-ln.flagged .enc-edit-btn { display: none; }
+.enc-ln.has-tools.editing { grid-template-columns: 2.6rem minmax(0, 1fr); margin: .2rem 0 .45rem; }
+.enc-edit input[type="text"] { width: 100%; padding: .3rem .5rem; border-radius: 8px; }
+.enc-edit-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .55rem; margin-top: .3rem; }
+.enc-edit-row .help { font-size: .8rem; }
+@media (hover: none) {
+  .enc-ln.has-tools { grid-template-columns: 2.6rem minmax(0, 1fr) auto; }
+  .enc-ln:not(.flagged) .enc-tools { position: static; }
+  .enc-edit-btn { opacity: 1; padding-left: 0; }
+}
 .w { cursor: pointer; border-radius: 3px; padding: 0 .07em; }
 .w:hover { background: var(--pgbg); }
 .w.new { background: #fbedbc; box-shadow: inset 0 -2px 0 #f9dc78; }
@@ -62,3 +86,8 @@ textarea.big-textarea.enc-greek { font-family: var(--greek); font-size: 1.08rem;
   .enc-form { position: static; }
   .enc-body { max-height: none; min-height: 0; overflow: visible; }
 }
+/* Infinitive encoder: fields shown only when they apply (the grid would otherwise
+   override the hidden attribute), and the reason beside Not an infinitive. */
+.enc-form [hidden] { display: none !important; }
+.enc-not { display: flex; gap: .4rem; white-space: nowrap; align-items: center; margin: .35rem 0 0; font-size: .82rem; }
+.enc-not select, .enc-form .enc-not select { width: auto; flex: 0 1 auto; font-size: .82rem; padding: .2rem .4rem; border-radius: 8px; }

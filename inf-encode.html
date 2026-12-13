@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Cardo:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="assets/css/style.css" />
-  <link rel="stylesheet" href="assets/css/compound-encoder.css?v=4" />
+  <link rel="stylesheet" href="assets/css/compound-encoder.css?v=6" />
 </head>
 <body class="page-morphology" data-sheet-url="https://script.google.com/macros/s/AKfycbzPiQ1y87r1UVu1mPzpr5c0e5MBt4LbaNEiEthCuzqugyP5HKSjJ4hXM805WY00sZTRaA/exec">
 
@@ -53,6 +53,10 @@
             <li><strong>Known</strong> words are underlined in green. The corpus has this form with one reading, so the encoding comes from there. Log them one at a time or all at once.</li>
             <li><strong>Check</strong> words are underlined in red. The spelling fits more than one reading, or the ending is elided, so they are never logged in bulk.</li>
             <li><strong>Translation</strong>: click Show translation under a passage to read Evelyn-White's English, and Hide to close it. It comes in passages of about five lines, because the translation is prose.</li>
+            <li><strong>The text itself</strong> can be corrected: point at a line and choose Edit, or press E for the line of the open word. A line marked Check reading was read with doubt, so correct it or save it as it stands. A corrected line shows its number in blue, and everyone sees the correction.</li>
+            <li><strong>Overlength</strong>: a syllable whose vowel and closing consonants come to more than two morae (a long vowel counts two, a short one one, each closing consonant one). It is worked out for the ending and the syllable before it. At the end of the verse the last syllable is extrametrical and does not count; before a vowel a final consonant moves over to the next word, so the overlength is avoided. Check that one if the next word once began with digamma. <em>Closed by</em> says what closes the syllable, so that nasals can be set against other consonants.</li>
+            <li><strong>Variant reading</strong>: say whether the manuscripts or editions have another reading here, where it comes from, and what it would make of the word: a different infinitive, the same one spelled differently, or no infinitive at all. Reading 1 and Reading 2 offer the readings the team has chosen most often for this verb first, then the verb's other infinitives. Leave it on <em>not checked</em> until you have looked.</li>
+            <li><strong>Not an infinitive</strong> takes an optional reason beside it (a participle, an imperative, and so on). The page guesses one where it can.</li>
             <li><strong>Any other word</strong> can be clicked and encoded by hand. For a text not listed, paste it in, or type a form in Greek or Beta Code.</li>
           </ul>
           <p>Fields tinted blue were filled in automatically. Metrical shapes are worked out from the spelling and the following word, so check them. Medial and mediopassive forms have a lemma, tense and voice from the corpus, but their conjugation is worked out by rule, so confirm each form once. After that its repeats can be logged in bulk. In Theogony and Works and Days only these forms are flagged, because the corpus already encodes the rest.</p>
@@ -68,7 +72,7 @@
         </div>
         <p class="help" id="tally" style="margin:.55rem 0 0;"></p>
         <div class="adv-panel" id="pastePanel" hidden>
-          <p class="help" style="margin-top:0;">Paste Greek text, one verse per line. A number at the start of a line is read as its line number.</p>
+          <p class="help" style="margin-top:0;">Paste Greek text, one verse per line. A number at the start of a line is read as its line number, and a ? straight after it (<code>12?</code>) marks a reading to check. For a text made of fragments, put <code>fr. 33a</code> on a line of its own before each one: its lines are then cited by that fragment.</p>
           <div class="grid-3">
             <div class="field"><label for="pTitle"><strong>Title</strong></label><input type="text" id="pTitle" placeholder="e.g. Cypria fragments"></div>
             <div class="field"><label for="pWork"><strong>Work</strong></label><input type="text" id="pWork" list="workList" placeholder="e.g. Cypria"></div>
@@ -118,9 +122,9 @@
   <script src="https://cdn.jsdelivr.net/npm/beta-code-js@3.1.0/bundle/beta-code.js"></script>
   <script src="assets/js/mopsos-text.js"></script>
   <script src="assets/js/mopsos-shared.js"></script>
-  <script src="assets/js/compound-engine.js"></script>
-  <script src="assets/js/infinitive-engine.js?v=8"></script>
-  <script src="assets/js/encoder-store.js?v=3"></script>
-  <script src="assets/js/infinitive-encoder.js?v=7"></script>
+  <script src="assets/js/compound-engine.js?v=5"></script>
+  <script src="assets/js/infinitive-engine.js?v=9"></script>
+  <script src="assets/js/encoder-store.js?v=4"></script>
+  <script src="assets/js/infinitive-encoder.js?v=9"></script>
 </body>
 </html>

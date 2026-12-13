@@ -29,10 +29,15 @@ const TABS = {
     title: "Infinitives",
     head: ["work", "book", "verse", "form", "lemma", "tense", "voice", "conjugation", "morpheme", "ending",
       "metrical_shape", "metrical_stem_shape", "uncertain", "note"],
+    // Overlength and variant readings go in the note cell: a new column would move
+    // the hidden id and json columns of a tab that already exists.
     rows: (v) => [[v.work, v.book, v.line, v.form, v.lemma, v.tense, v.voice, v.conj, v.morph, v.tag || "",
-      v.shape, v.stem, v.unc ? "1" : "0", v.note || ""]],
+      v.shape, v.stem, v.unc ? "1" : "0", [v.note || "",
+        v.ovl && v.ovl !== "none" ? "overlength: " + v.ovl + (v.ovlCause ? " (" + v.ovlCause + ")" : "") : "",
+        v.vr === "none" ? "variant: none" : v.vr === "yes" ? "variant: " + [v.vrSrc, v.v1 && v.v1 + (v.v1k ? " = " + v.v1k : ""), v.v2 && v.v2 + (v.v2k ? " = " + v.v2k : "")].filter(Boolean).join(", ") : ""]
+        .filter(Boolean).join("; ")]],
   },
-  nin: { title: "Not infinitives", head: ["form"], rows: (v) => [[v.form]] },
+  nin: { title: "Not infinitives", head: ["form"], rows: (v) => [[v.form + (v.why ? " (" + v.why + ")" : "")]] },
   txt: { title: "Pasted texts", head: ["title", "work", "book", "lines"], rows: (v) => [[v.title, v.work, v.book, v.lines.length]] },
   // The verse encoder: a line checked or corrected, a decision about something
   // in a line, and the status the team gives a digamma lexeme.
