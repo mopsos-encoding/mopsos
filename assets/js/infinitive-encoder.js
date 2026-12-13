@@ -24,8 +24,10 @@
   // What a word set aside as not an infinitive is instead.
   const NOT_WHY = [["participle", "a participle"], ["imperative", "an imperative"], ["finite", "another finite form"], ["noun", "a noun or adjective"], ["other", "something else"]];
   const COLUMNS = ["work", "book", "verse", "form", "lemma", "tense", "voice", "conjugation", "morpheme", "metrical_shape", "metrical_stem_shape", "uncertain", "note",
-    "overlength", "overlength_closed_by", "overlength_syllable", "variant", "variant_source", "variant_1", "variant_1_kind", "variant_2", "variant_2_kind"];
-  const VAR_FIELDS = ["vr", "vrSrc", "v1", "v1k", "v2", "v2k"];
+    "overlength", "overlength_closed_by", "overlength_syllable", "variant", "variant_source", "variant_readings", "variant_kinds"];
+  // A record's variant readings: [{ form, kind }]. Records saved before there could
+  // be more than two kept them as v1, v1k, v2, v2k.
+  const varsOf = (r) => (Array.isArray(r.vars) ? r.vars : [[r.v1, r.v1k], [r.v2, r.v2k]].filter(([f]) => f).map(([form, kind]) => ({ form, kind: kind || "" })));
 
   /* ---- store ---------------------------------------------------------- */
   const S = { text: null, lines: [], flat: [], pos: -1, onlyTodo: false, rendered: null };
@@ -262,12 +264,12 @@
     const f = { id, editing: true, form: r.form, lemma: r.lemma, tense: r.tense, voice: r.voice, conj: r.conj, morph: r.morph, shape: r.shape, stem: r.stem, unc: !!r.unc, note: r.note || "",
       work: r.work, book: r.book, line: r.line, doc: r.doc, ti: r.ti, props: [], ctx, at: at || null, auto: false, autoStem: false,
       ovl: r.ovl || "", ovlCause: r.ovlCause || "", ovlSyl: r.ovlSyl || "", autoOvl: false };
-    VAR_FIELDS.forEach((k) => { f[k] = r[k] || ""; });
+    Object.assign(f, { vr: r.vr || "", vrSrc: r.vrSrc || "", vars: varsOf(r).map((v) => ({ ...v })) });
     // Logged before overlength was asked: work it out now, as a suggestion.
     if (r.ovl === undefined && at) { f.autoOvl = true; autoOverlength(f); }
     return f;
   }
-  const blankVariant = (f) => { VAR_FIELDS.forEach((k) => { f[k] = ""; }); return f; };
+  const blankVariant = (f) => Object.assign(f, { vr: "", vrSrc: "", vars: [] });
   function formForToken(l, t, ti) {
     const id = tokenId(l, t, ti), rec = store.inf.get(id), c = t.c, at = placeOf(l, t, ti);
     if (rec) return fromRecord(rec, c, id, at);
@@ -291,24 +293,62 @@
   }
 
   /* ---- variant readings ------------------------------------------------ */
-  /* The readings offered for a variant: first the ones the team has chosen most
-   * often for this verb, then its forms logged here (accented), then its other
-   * infinitives in the corpus (unaccented), nearest in tense and voice first. */
-  function rivalList(f) {
+  /* Any number of readings, and a reading need not be an infinitive. Each box
+   * filters every form in the database as it is typed: the corpus forms with
+   * their lemmas, spelled with accents where the texts on this page have them.
+   * A reading that is in no list can still be typed. */
+  let FORMS = null;
+  function formIndex() {
+    if (FORMS) return FORMS;
+    // How the texts here spell each unaccented form, and how often.
+    const seen = new Map();
+    allTexts().forEach((t) => (t.lines || []).forEach((line) => C.tokenize(String(line[1] || "")).forEach((tk) => {
+      const k = strip(tk.form);
+      if (!k) return;
+      if (!seen.has(k)) seen.set(k, new Map());
+      const m = seen.get(k);
+      m.set(tk.form, (m.get(tk.form) || 0) + 1);
+    })));
+    const spell = (k, fallback) => { const m = seen.get(k); return m ? [...m.entries()].sort((x, y) => y[1] - x[1])[0][0] : fallback || k; };
+    const count = (k) => { const m = seen.get(k); return m ? [...m.values()].reduce((x, y) => x + y, 0) : 0; };
+    const out = new Map();
+    const add = (k, lemmas, form) => {
+      const e = out.get(k) || { k, form: spell(k, form), lemmas: [], inf: ix.known.has(k) || ix.middle.has(k), n: count(k) };
+      lemmas.forEach((l) => { if (l && !e.lemmas.includes(l)) e.lemmas.push(l); });
+      out.set(k, e);
+    };
+    ix.cix.formTo.forEach((es, k) => add(k, es.map((e) => e.lemma)));
+    ix.known.forEach((rows, k) => add(k, rows.map((a) => a.lemma)));
+    ix.middle.forEach((rows, k) => add(k, rows.map((a) => a.lemma), rows[0] && rows[0].form));
+    FORMS = [...out.values()];
+    return FORMS;
+  }
+  /* Offered first: the readings the team has given most often for this verb,
+   * then its other infinitives in the corpus, nearest in tense and voice. */
+  function favourites(f) {
     const k = strip(f.form), out = new Map();
-    const add = (form, about) => { const key = strip(form); if (key && key !== k && !out.has(key)) out.set(key, { form, about }); };
-    if (!f.lemma) return [];
-    const picked = new Map(), logged = [];
-    store.inf.forEach((r) => {
-      if (r.lemma !== f.lemma) return;
-      [r.v1, r.v2].forEach((v) => { if (v) picked.set(v, (picked.get(v) || 0) + 1); });
-      logged.push(r);
-    });
-    [...picked.entries()].sort((a, b) => b[1] - a[1]).forEach(([v, n]) => add(v, "chosen " + plural(n, "time") + " by the team"));
-    logged.forEach((r) => add(r.form, (r.tag || "") + " · logged here"));
+    if (!f.lemma) return out;
+    const picked = new Map();
+    store.inf.forEach((r) => { if (r.lemma === f.lemma) varsOf(r).forEach((v) => { if (v.form) picked.set(v.form, (picked.get(v.form) || 0) + 1); }); });
+    // the word's own elided spelling (ὄψεσθ’ beside ὄψεσθαι) is not another reading
+    const self = (key) => key === k || key + "αι" === k || k + "αι" === key;
+    const add = (form, about) => { const key = strip(form); if (key && !self(key) && !out.has(key)) out.set(key, { k: key, form, about }); };
+    [...picked.entries()].sort((x, y) => y[1] - x[1]).forEach(([v, n]) => add(v, "chosen " + plural(n, "time") + " by the team"));
     I.otherInfinitives(ix, f.lemma, k, f.tense, f.voice).forEach((a) =>
-      add(a.form, [I.endingTag(a.conj, a.tense, a.morph, a.voice), label(TENSES, a.tense) + " " + label(VOICES, a.voice), a.shape].filter(Boolean).join(" · ") + " · corpus"));
-    return [...out.values()].slice(0, 30);
+      add(a.form, [I.endingTag(a.conj, a.tense, a.morph, a.voice), label(TENSES, a.tense) + " " + label(VOICES, a.voice)].join(" · ")));
+    return out;
+  }
+  function formMenu(input) {
+    const k = strip(toGreek(input.value)), fav = favourites(F), items = [], taken = new Set();
+    const push = (form, about, key) => { if (taken.has(key)) return; taken.add(key); items.push({ value: form, html: '<span class="combo-form">' + esc(form) + '</span> <span class="help">' + esc(about) + "</span>" }); };
+    fav.forEach((x) => { if (x.k.startsWith(k)) push(x.form, x.about, x.k); });
+    if (k) {
+      formIndex().filter((x) => x.k.startsWith(k))
+        .sort((x, y) => (y.k === k) - (x.k === k) || y.n - x.n || x.k.length - y.k.length || x.k.localeCompare(y.k, "el"))
+        .slice(0, 40)
+        .forEach((x) => push(x.form, x.lemmas.slice(0, 2).join(", ") + (x.lemmas.length > 2 ? "…" : "") + (x.inf ? " · infinitive" : ""), x.k));
+    }
+    showMenu(input, items.slice(0, 12), (it) => { input.value = it.value; input.dispatchEvent(new Event("change", { bubbles: true })); });
   }
   // What a reading would make of the word: the same infinitive, another one, or no infinitive.
   function kindOf(reading) {
@@ -320,21 +360,36 @@
     const same = a.lemma === F.lemma && a.tense === F.tense && I.isMiddle(a.voice) === I.isMiddle(F.voice) && String(a.morph) === String(F.morph);
     return same ? "spelling" : "other";
   }
+  function readingRowsHtml() {
+    const rows = F.vars.length ? F.vars : [{ form: "", kind: "" }];
+    return rows.map((r, i) => '<div class="enc-var-row" data-i="' + i + '">' +
+      '<input type="text" class="enc-greek vr-form" value="' + esc(r.form) + '" placeholder="type to search every form" aria-label="Reading ' + (i + 1) + '" autocomplete="off" spellcheck="false">' +
+      '<select class="vr-kind' + (r.auto && r.kind ? " auto" : "") + '" aria-label="What reading ' + (i + 1) + ' is">' + options(VAR_KIND, r.kind).replace('<option value=""></option>', '<option value="">what it is</option>') + "</select>" +
+      '<button type="button" class="fig-dl" data-act="vr-del" data-i="' + i + '" aria-label="Remove reading ' + (i + 1) + '">Remove</button></div>').join("") +
+      '<button type="button" class="fig-dl enc-var-add" data-act="vr-add">Add a reading</button>';
+  }
   function variantHtml() {
     const yes = F.vr === "yes", note = SINGLE_MS[F.doc];
-    const reading = (i) => {
-      const v = F["v" + i], kd = F["v" + i + "k"];
-      return '<div class="enc-mem" data-var' + (yes ? "" : " hidden") + '>' +
-        '<div class="field"><label for="fV' + i + '"><strong>Reading ' + i + '</strong>' + (i === 2 ? ' <span class="help">if there is a second</span>' : "") + '</label><input type="text" id="fV' + i + '" class="enc-greek" list="varList" value="' + esc(v) + '" autocomplete="off" spellcheck="false"></div>' +
-        '<div class="field" style="grid-column: span 2"><label for="fV' + i + 'k"><strong>That reading is</strong></label><select id="fV' + i + 'k" class="' + (F["autoV" + i] && kd ? "auto" : "") + '">' + options(VAR_KIND, kd) + "</select></div></div>";
-    };
     return '<div class="word-inline"><div class="enc-sub" style="margin-top:0">Variant reading</div>' +
       '<div class="enc-mem"><div class="field"><label for="fVar"><strong>Manuscripts and editions</strong></label><select id="fVar">' +
       options(VAR, F.vr).replace('<option value=""></option>', '<option value="">not checked</option>') + "</select></div>" +
-      '<div class="field" style="grid-column: span 2" data-var' + (yes ? "" : " hidden") + '><label for="fVarSrc"><strong>The other reading comes from</strong></label><select id="fVarSrc">' + options(VAR_SRC, F.vrSrc) + "</select></div></div>" +
-      reading(1) + reading(2) +
-      '<datalist id="varList">' + rivalList(F).map((r) => '<option value="' + esc(r.form) + '" label="' + esc(r.about) + '"></option>').join("") + "</datalist>" +
+      '<div class="field" style="grid-column: span 2" data-var' + (yes ? "" : " hidden") + '><label for="fVarSrc"><strong>The other readings come from</strong></label><select id="fVarSrc">' + options(VAR_SRC, F.vrSrc) + "</select></div></div>" +
+      '<div data-var' + (yes ? "" : " hidden") + '><div class="enc-var-head"><strong>Readings</strong> <span class="help">any form, infinitive or not; and what each would make of the word</span></div>' +
+      '<div id="varRows">' + readingRowsHtml() + "</div></div>" +
       (note ? '<p class="help" style="margin:.3rem 0 0">' + esc(note) + "</p>" : "") + "</div>";
+  }
+  // Read the reading rows back into F.
+  function syncVars() {
+    const rows = body.querySelectorAll(".enc-var-row");
+    if (!rows.length) return;
+    F.vars = [...rows].map((row) => {
+      const sel = row.querySelector(".vr-kind");
+      return { form: toGreek(row.querySelector(".vr-form").value).trim(), kind: sel.value, auto: sel.classList.contains("auto") };
+    });
+  }
+  function redrawReadings(focus) {
+    $("varRows").innerHTML = readingRowsHtml();
+    if (focus != null) { const el = body.querySelectorAll(".vr-form")[focus]; if (el) el.focus(); }
   }
   function overlengthHelp() {
     if (!F.ovl) return F.typed ? "Typed by hand, so the next word is not known: set it yourself." : "";
@@ -450,7 +505,10 @@
     // The variant fields are kept only once someone has looked.
     if (f.vr) {
       r.vr = f.vr;
-      if (f.vr === "yes") ["vrSrc", "v1", "v1k", "v2", "v2k"].forEach((k) => { if (f[k]) r[k] = f[k]; });
+      if (f.vr === "yes") {
+        if (f.vrSrc) r.vrSrc = f.vrSrc;
+        r.vars = (f.vars || []).filter((v) => v.form).map((v) => ({ form: v.form, kind: v.kind || "" }));
+      }
     }
     return r;
   }
@@ -470,15 +528,15 @@
     if (F.shape && !/^[HL]+$/.test(F.shape)) return showErr("Metrical shapes use H and L only.");
     if (F.stem && !/^(?:[HL]+|0)$/.test(F.stem)) return showErr("Stem shapes use H and L, or 0 for a stem with no vowel.");
     if (!F.work.trim() || !String(F.line).trim()) return showErr("Give the work and line.");
-    if (F.vr === "yes" && !F.v1 && !F.v2) return showErr("Give the other reading, or set Manuscripts and editions back to not checked.");
+    if (F.vr === "yes" && !F.vars.some((v) => v.form)) return showErr("Give the other reading, or set Manuscripts and editions back to not checked.");
     if (F.vr === "yes") {
-      for (const i of [1, 2]) {
-        if (!F["v" + i] || F["v" + i + "k"]) continue;
+      const i = F.vars.findIndex((v) => v.form && !v.kind);
+      if (i >= 0) {
         // Enter was pressed before the reading box was left: offer a guess to confirm.
-        const k = kindOf(F["v" + i]), sel = $("fV" + i + "k");
-        F["v" + i + "k"] = k; F["autoV" + i] = true;
-        if (sel) { sel.value = k; sel.classList.add("auto"); }
-        return showErr("Check what reading " + i + " is, then save again.");
+        F.vars[i].kind = kindOf(F.vars[i].form); F.vars[i].auto = true;
+        const sel = body.querySelectorAll(".vr-kind")[i];
+        if (sel) { sel.value = F.vars[i].kind; sel.classList.add("auto"); }
+        return showErr("Check what reading " + (i + 1) + " is, then save again.");
       }
     }
     const id = F.id || hash([F.work, F.book, F.line, F.form].join("|")), prev = store.inf.get(id) || null;
@@ -493,7 +551,7 @@
     if ($("fOvl")) { F.ovl = v("fOvl"); F.ovlCause = v("fOvlCause"); }
     if ($("fVar")) {
       F.vr = v("fVar"); F.vrSrc = v("fVarSrc");
-      F.v1 = toGreek(v("fV1")).trim(); F.v1k = v("fV1k"); F.v2 = toGreek(v("fV2")).trim(); F.v2k = v("fV2k");
+      syncVars();
     }
   }
   function markNot() {
@@ -564,6 +622,7 @@
   body.addEventListener("input", (ev) => {
     const el = ev.target;
     if (el.id === "fLemma") { lemmaMenu(el); el.classList.remove("auto"); }
+    else if (el.classList.contains("vr-form")) formMenu(el);
     else if (el.id === "fShape") { F.shape = cleanShape(el.value); el.classList.remove("auto"); stemFromShape(); }
     else if (el.id === "fStem") { F.autoStem = false; el.classList.remove("auto"); }
   });
@@ -597,22 +656,19 @@
       // One manuscript: another reading is an editor's.
       if (F.vr === "yes" && !F.vrSrc && SINGLE_MS[F.doc]) { F.vrSrc = "conjecture"; $("fVarSrc").value = "conjecture"; }
     } else if (el.id === "fVarSrc") F.vrSrc = el.value;
-    else if (el.id === "fV1" || el.id === "fV2") {
-      const i = el.id.slice(-1), v = toGreek(el.value).trim(), kind = $("fV" + i + "k");
-      el.value = v; F["v" + i] = v;
+    else if (el.classList.contains("vr-form")) {
+      const row = el.closest(".enc-var-row"), kind = row.querySelector(".vr-kind"), v = toGreek(el.value).trim();
+      el.value = v;
       // Say what the reading would make of the word, unless someone already has.
-      if (!F["v" + i + "k"] || F["autoV" + i]) {
-        F["v" + i + "k"] = kindOf(v); F["autoV" + i] = !!v;
-        kind.value = F["v" + i + "k"]; kind.classList.toggle("auto", !!v);
-      }
-    } else if (el.id === "fV1k" || el.id === "fV2k") {
-      const i = el.id.charAt(2);
-      F["v" + i + "k"] = el.value; F["autoV" + i] = false; el.classList.remove("auto");
-    }
+      if (!kind.value || kind.classList.contains("auto")) { kind.value = kindOf(v); kind.classList.toggle("auto", !!v); }
+      syncVars();
+    } else if (el.classList.contains("vr-kind")) { el.classList.remove("auto"); syncVars(); }
   });
   body.addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-act]"); if (!b || !F) return;
     if (b.dataset.act === "use") { readFields(); fill(F, F.props[+b.dataset.p]); renderDesk(); }
+    else if (b.dataset.act === "vr-add") { syncVars(); if (!F.vars.length) F.vars.push({ form: "", kind: "" }); F.vars.push({ form: "", kind: "" }); redrawReadings(F.vars.length - 1); }
+    else if (b.dataset.act === "vr-del") { syncVars(); F.vars.splice(+b.dataset.i, 1); redrawReadings(); }
   });
   body.addEventListener("keydown", (ev) => {
     const el = ev.target;
@@ -633,29 +689,37 @@
     const v = toGreek(el.value).trim();
     if (v && (!F || v !== F.form)) { F = typedForm(v); renderDesk({ focusPrimary: true }); }
   }
+  // A reading box offers its drop-down as soon as it is entered.
+  body.addEventListener("focusin", (ev) => { if (ev.target.classList && ev.target.classList.contains("vr-form")) formMenu(ev.target); });
   body.addEventListener("focusout", (ev) => {
     if (ev.target.id === "fLemma") { setTimeout(closeMenu, 120); ev.target.value = toGreek(ev.target.value); }
+    if (ev.target.classList.contains("vr-form")) setTimeout(closeMenu, 120);
     if (ev.target.id === "hw") commitTyped(ev.target);
   });
-  const Menu = { input: null, items: [], idx: -1 };
-  function lemmaMenu(input) {
-    const k = strip(toGreek(input.value));
-    Menu.input = input; Menu.idx = -1;
-    Menu.items = k ? ix.verbs.filter((v) => v.key.startsWith(k)).slice(0, 9) : [];
+  // One drop-down for the lemma box and the reading boxes. items: [{ value, html }];
+  // pick(item) puts the choice in the box.
+  const Menu = { input: null, items: [], idx: -1, pick: null };
+  function showMenu(input, items, pick) {
+    Menu.input = input; Menu.idx = -1; Menu.items = items; Menu.pick = pick;
     const el = $("menu");
-    if (!Menu.items.length) { el.hidden = true; return; }
-    el.innerHTML = Menu.items.map((v, i) => '<div class="combo-item" data-i="' + i + '"><span class="combo-form">' + esc(v.lemma) + "</span></div>").join("");
+    if (!items.length) { el.hidden = true; return; }
+    el.innerHTML = items.map((it, i) => '<div class="combo-item" data-i="' + i + '">' + it.html + "</div>").join("");
     const r = input.getBoundingClientRect();
     el.hidden = false;
-    el.style.left = r.left + "px"; el.style.width = Math.max(r.width, 230) + "px"; el.style.top = r.bottom + 2 + "px";
+    el.style.left = r.left + "px"; el.style.width = Math.max(r.width, 280) + "px"; el.style.top = r.bottom + 2 + "px";
   }
-  function closeMenu() { $("menu").hidden = true; Menu.items = []; Menu.idx = -1; }
+  function lemmaMenu(input) {
+    const k = strip(toGreek(input.value));
+    const items = (k ? ix.verbs.filter((v) => v.key.startsWith(k)).slice(0, 9) : []).map((v) => ({ value: v.lemma, html: '<span class="combo-form">' + esc(v.lemma) + "</span>" }));
+    showMenu(input, items, (it) => { input.value = it.value; });
+  }
+  function closeMenu() { $("menu").hidden = true; Menu.items = []; Menu.idx = -1; Menu.pick = null; }
   function menuMove(d) {
     const n = Menu.items.length; if (!n) return;
     Menu.idx = (Menu.idx + d + n) % n;
     [...$("menu").children].forEach((c, i) => { c.classList.toggle("on", i === Menu.idx); });
   }
-  function pickMenu(i) { const it = Menu.items[i]; if (it && Menu.input) Menu.input.value = it.lemma; closeMenu(); }
+  function pickMenu(i) { const it = Menu.items[i], pick = Menu.pick; closeMenu(); if (it && pick) pick(it); }
   $("menu").addEventListener("mousedown", (ev) => { ev.preventDefault(); const d = ev.target.closest("[data-i]"); if (d) pickMenu(+d.dataset.i); });
   $("deskFoot").addEventListener("click", (ev) => {
     if (ev.target.id === "primary") commit();
@@ -694,7 +758,7 @@
     if (r.ovl && r.ovl !== "none") out.push(label(OVL, r.ovl).split(":")[0] + (r.ovlCause ? " (" + label(OVL_CAUSE, r.ovlCause) + ")" : ""));
     if (r.vr === "none") out.push("no other reading");
     else if (r.vr === "yes") {
-      const rd = [1, 2].filter((i) => r["v" + i]).map((i) => r["v" + i] + (r["v" + i + "k"] ? ", " + label(VAR_KIND, r["v" + i + "k"]) : "")).join("; ");
+      const rd = varsOf(r).map((v) => v.form + (v.kind ? ", " + label(VAR_KIND, v.kind) : "")).join("; ");
       out.push("other reading" + (r.vrSrc ? " in " + label(VAR_SRC, r.vrSrc) : "") + (rd ? ": " + rd : ""));
     }
     return out;
@@ -743,7 +807,7 @@
   function rowsForExport() {
     return [...store.inf.values()].sort((a, b) => a.work.localeCompare(b.work) || (parseInt(a.book, 10) - parseInt(b.book, 10)) || (parseInt(a.line, 10) - parseInt(b.line, 10)))
       .map((r) => [r.work, r.book, r.line, r.form, r.lemma, r.tense, r.voice, r.conj, r.morph, r.shape, r.stem, r.unc ? "1" : "0", r.note || "",
-        r.ovl || "", r.ovlCause || "", r.ovlSyl || "", r.vr || "", r.vrSrc || "", r.v1 || "", r.v1k || "", r.v2 || "", r.v2k || ""]);
+        r.ovl || "", r.ovlCause || "", r.ovlSyl || "", r.vr || "", r.vrSrc || "", varsOf(r).map((v) => v.form).join("|"), varsOf(r).map((v) => v.kind).join("|")]);
   }
   function renderExport() {
     const rows = rowsForExport();

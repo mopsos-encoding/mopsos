@@ -91,3 +91,7 @@ textarea.big-textarea.enc-greek { font-family: var(--greek); font-size: 1.08rem;
 .enc-form [hidden] { display: none !important; }
 .enc-not { display: flex; gap: .4rem; white-space: nowrap; align-items: center; margin: .35rem 0 0; font-size: .82rem; }
 .enc-not select, .enc-form .enc-not select { width: auto; flex: 0 1 auto; font-size: .82rem; padding: .2rem .4rem; border-radius: 8px; }
+.enc-var-head { margin: .45rem 0 .1rem; font-size: .9rem; }
+.enc-var-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.4fr) auto; gap: .45rem; align-items: center; margin-top: .35rem; }
+.enc-var-add { margin-top: .45rem; }
+.enc-menu .combo-item .help { font-size: .78rem; }

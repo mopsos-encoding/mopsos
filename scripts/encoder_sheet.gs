@@ -34,7 +34,7 @@ const TABS = {
     rows: (v) => [[v.work, v.book, v.line, v.form, v.lemma, v.tense, v.voice, v.conj, v.morph, v.tag || "",
       v.shape, v.stem, v.unc ? "1" : "0", [v.note || "",
         v.ovl && v.ovl !== "none" ? "overlength: " + v.ovl + (v.ovlCause ? " (" + v.ovlCause + ")" : "") : "",
-        v.vr === "none" ? "variant: none" : v.vr === "yes" ? "variant: " + [v.vrSrc, v.v1 && v.v1 + (v.v1k ? " = " + v.v1k : ""), v.v2 && v.v2 + (v.v2k ? " = " + v.v2k : "")].filter(Boolean).join(", ") : ""]
+        v.vr === "none" ? "variant: none" : v.vr === "yes" ? "variant: " + [v.vrSrc].concat((v.vars || []).map((x) => x.form + (x.kind ? " = " + x.kind : ""))).filter(Boolean).join(", ") : ""]
         .filter(Boolean).join("; ")]],
   },
   nin: { title: "Not infinitives", head: ["form"], rows: (v) => [[v.form + (v.why ? " (" + v.why + ")" : "")]] },
