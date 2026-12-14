@@ -243,14 +243,18 @@ window.EncoderKit = (function () {
    * arrived from the sheet).
    * The sheet answers only to a request that carries an access key. Each person
    * types theirs once; it is kept in this browser, apart from the records, and is
-   * never part of a backup file. Without a key the page still works and holds
-   * every change until one is entered. */
+   * never part of a backup file. Until the sheet has accepted a key the page stays
+   * closed behind a panel that asks for one, so nobody codes without seeing what
+   * is already in the sheet. A key is kept only once the sheet has accepted it, so
+   * a browser that holds one opens at once, also when the connection is down. */
   function createStore(cfg) {
     const url = cfg.url || "", rows = {};
     cfg.kinds.forEach((k) => { rows[k] = new Map(); });
     let accessKey = "";
     try { accessKey = localStorage.getItem(KEY_AT) || ""; } catch (e) { /* no storage: ask on each visit */ }
-    let outbox = {}, sheetState = !url ? "off" : accessKey ? "connecting" : "locked", keyRefused = false, keyBox = null;
+    let outbox = {}, sheetState = !url ? "off" : accessKey ? "connecting" : "locked", keyRefused = false;
+    // keyKept: the sheet has accepted this key, now or on an earlier visit.
+    let keyKept = !!accessKey, changingKey = false, gate = null;
     let sendTimer = null, sending = false, retryDelay = 5000, lastPull = 0, sheetJoined = false;
     let unbacked = 0, storageOk = true, saveTimer = null;
 
@@ -296,11 +300,12 @@ window.EncoderKit = (function () {
       el.className = !storageOk || sheetState === "waiting" || sheetState === "locked" ? "small-muted cmp-warn" : "small-muted";
       if (!storageOk && sheetState !== "saved") el.textContent = "This browser is not keeping your work. Save a backup under Export before you close this page.";
       else if (sheetState === "off") el.textContent = unbacked ? "Saved in this browser · " + plural(unbacked, "change") + " since your last backup" : "Saved in this browser";
-      else if (sheetState === "locked") el.textContent = "Saved in this browser only · " + (keyRefused ? "the team sheet did not accept that access key. Enter it again." : "enter your access key to reach the team sheet.");
+      else if (sheetState === "locked") el.textContent = keyRefused ? "The team sheet did not accept that access key." : "Enter your access key to open the page.";
       else if (sheetState === "waiting") el.textContent = "Saved in this browser · " + plural(waiting, "change") + " waiting to reach the team sheet. Keep working; they will send on their own.";
       else if (sheetState === "sending") el.textContent = "Saving to the team sheet…";
       else if (sheetState === "connecting") el.textContent = "Connecting to the team sheet…";
       else el.textContent = "Saved to the team sheet";
+      showGate();
     }
     function setSheet(state) { sheetState = state; refresh(); }
     const open = () => !!url && !!accessKey && sheetState !== "locked";
@@ -316,9 +321,9 @@ window.EncoderKit = (function () {
         if (accessKey === sent) {
           accessKey = "";
           try { localStorage.removeItem(KEY_AT); } catch (e) { /* nothing was kept */ }
+          keyKept = false;
           keyRefused = true;
           setSheet("locked");
-          showKeyBox(true);
         }
         throw new Error("unauthorized");
       }
@@ -326,43 +331,73 @@ window.EncoderKit = (function () {
     }
     function useKey(value) {
       accessKey = value;
-      try { localStorage.setItem(KEY_AT, value); } catch (e) { /* kept for this visit only */ }
+      keyKept = false;
+      changingKey = false;
       keyRefused = false;
       retryDelay = 5000;
       setSheet("connecting");
       pull();
       queueSend(300);
     }
-    // The key field, built once beside the status line. No markup is parsed here.
-    function buildKeyBox() {
+    // The sheet answered a request made with this key: keep it for later visits.
+    function keyAccepted() {
+      if (keyKept) return;
+      keyKept = true;
+      try { localStorage.setItem(KEY_AT, accessKey); } catch (e) { /* kept for this visit only */ }
+    }
+    const closed = () => !!url && (changingKey || !(accessKey && keyKept));
+
+    /* The panel that asks for the key. It lies over the page, and the page under it
+     * takes no clicks or keys until the sheet has accepted a key. This keeps people
+     * from coding unconnected; what protects the sheet is the sheet's own check.
+     * Built once, with no markup parsed. */
+    function buildGate() {
       const make = (tag, props) => Object.assign(document.createElement(tag), props);
-      const toggle = make("button", { type: "button", className: "fig-dl enc-key-btn", textContent: "Access key" });
       const input = make("input", { type: "password", className: "enc-key-input", autocomplete: "off", spellcheck: false, placeholder: "Access key" });
       input.setAttribute("aria-label", "Access key for the team sheet");
-      const go = make("button", { type: "button", className: "fig-dl", textContent: "Connect" });
-      keyBox = make("span", { className: "enc-key", hidden: true });
-      keyBox.append(input, go);
-      $("sync").after(toggle, keyBox);
+      const go = make("button", { type: "button", className: "btn", textContent: "Open" });
+      const cancel = make("button", { type: "button", className: "fig-dl enc-gate-cancel", textContent: "Cancel" });
+      const row = make("div", { className: "enc-gate-row" });
+      row.append(input, go, cancel);
+      const note = make("p", { className: "cmp-warn enc-gate-note" });
+      note.setAttribute("aria-live", "polite");
+      const card = make("div", { className: "card enc-gate-card" });
+      card.setAttribute("role", "dialog");
+      card.setAttribute("aria-label", "Access key");
+      card.append(make("h2", { textContent: "Access key" }),
+        make("p", { className: "help", textContent: "This page saves to the team sheet, so it opens with your access key. Enter it once; this browser will remember it." }),
+        row, note);
+      gate = make("div", { className: "enc-gate", hidden: true });
+      gate.append(card);
+      document.body.append(gate);
+      const change = make("button", { type: "button", className: "fig-dl enc-key-btn", textContent: "Access key" });
+      $("sync").after(change);
       const submit = () => {
         const value = input.value.trim();
-        if (value.length < 16) { toast("An access key has at least 16 characters."); input.focus(); return; }
+        if (value.length < 16) { note.textContent = "An access key has at least 16 characters."; input.focus(); return; }
         input.value = "";
-        keyBox.hidden = true;
         useKey(value);
       };
-      toggle.addEventListener("click", () => showKeyBox(keyBox.hidden));
+      change.addEventListener("click", () => { changingKey = true; showGate(); });
+      cancel.addEventListener("click", () => { changingKey = false; showGate(); });
       go.addEventListener("click", submit);
-      // Keys typed here are the field's own: the page's shortcuts stay out of it.
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") { ev.preventDefault(); submit(); }
-        else if (ev.key === "Escape") keyBox.hidden = true;
-      });
+      input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); submit(); } });
+      // While the panel is up, no key pressed outside it reaches the page.
+      addEventListener("keydown", (ev) => { if (!gate.hidden && !gate.contains(ev.target)) ev.stopImmediatePropagation(); }, true);
+      gate.addEventListener("keydown", (ev) => ev.stopPropagation());
     }
-    function showKeyBox(show) {
-      if (!keyBox) return;
-      keyBox.hidden = !show;
-      if (show && document.activeElement === document.body) keyBox.querySelector("input").focus();
+    function showGate() {
+      if (!gate) return;
+      const shut = closed(), main = document.querySelector("main");
+      if (main) main.inert = shut;
+      gate.querySelector(".enc-gate-cancel").hidden = !(changingKey && accessKey && keyKept);
+      gate.querySelector(".enc-gate-note").textContent = !shut || changingKey ? ""
+        : keyRefused ? "The team sheet did not accept that key. Check it and enter it again."
+        : sheetState === "connecting" ? "Checking the key…"
+        : accessKey ? "The team sheet could not be reached. Check your connection and try again." : "";
+      if (gate.hidden === !shut) return;
+      gate.hidden = !shut;
+      if (shut) gate.querySelector("input").focus();
     }
 
     function queueSend(ms) {
@@ -384,6 +419,7 @@ window.EncoderKit = (function () {
         // The sheet drops what it does not accept and still says ok, so a save
         // only counts once every record is accepted.
         if (!o.ok || o.saved !== batch.length) throw new Error(o.error || "not accepted");
+        keyAccepted();
         // A record changed again while this was in flight goes out in the next batch.
         keys.forEach((k, i) => { if (outbox[k] === batch[i]) delete outbox[k]; });
         retryDelay = 5000;
@@ -406,6 +442,7 @@ window.EncoderKit = (function () {
         const o = await call({ action: "pull" });
         // A sheet script from before access keys answers without a version.
         if (!o.ok || !(o.v >= 2)) throw new Error(o.error || "refused");
+        keyAccepted();
         const changed = new Set();
         cfg.kinds.forEach((kind) => list(o[kind]).filter(goodEntry).forEach(([id, v]) => {
           if (outbox[kind + "|" + id] || JSON.stringify(rows[kind].get(id)) === JSON.stringify(v)) return;
@@ -440,8 +477,8 @@ window.EncoderKit = (function () {
       refresh();
       addEventListener("pagehide", saveNow);
       if (!url) return;
-      buildKeyBox();
-      if (!accessKey) showKeyBox(true);
+      buildGate();
+      showGate();
       addEventListener("online", () => queueSend(0));
       addEventListener("pagehide", () => {
         const waiting = Object.values(outbox).slice(0, 250);
