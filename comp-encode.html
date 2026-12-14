@@ -6,6 +6,9 @@
   <!-- Unlisted: linked from nowhere on the site and kept out of search results. -->
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
+  <!-- Scripts run only from this site's own files and the one library it loads, so text
+       that reaches the page as data can never run as code. The page talks only to the team sheet. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'" />
   <title>Compound Encoder · MOPSOS</title>
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -13,9 +16,9 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Cardo:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="assets/css/style.css" />
-  <link rel="stylesheet" href="assets/css/compound-encoder.css?v=5" />
+  <link rel="stylesheet" href="assets/css/compound-encoder.css?v=8" />
 </head>
-<body class="page-morphology" data-sheet-url="https://script.google.com/macros/s/AKfycbzPiQ1y87r1UVu1mPzpr5c0e5MBt4LbaNEiEthCuzqugyP5HKSjJ4hXM805WY00sZTRaA/exec">
+<body class="page-morphology" data-sheet-url="https://script.google.com/macros/s/AKfycbx5U3c-Wmoqn6ABkD88cQGS6FuiY0Rggp7XcU5P36Rp3JlHtQZTGpaAwleN7qclxqqfqA/exec">
 
   <header class="site-header">
     <div class="container">
@@ -57,7 +60,7 @@
             <li><strong>Any other word</strong> can be clicked and encoded by hand. For a text not listed, paste it in, or type a headword in Greek or Beta Code.</li>
           </ul>
           <p>Fields tinted blue were filled in automatically. Change anything that is wrong; a saved compound is recognized wherever it occurs again.</p>
-          <p>Every decision is saved to the team sheet as you make it. If the connection drops, keep working: your changes are held in this browser and send on their own.</p>
+          <p>The team sheet asks for your access key: choose Access key beside the status line and enter it once in this browser. After that, every decision is saved to the team sheet as you make it. If the connection drops, keep working: your changes are held in this browser and send on their own.</p>
         </div>
         <div class="enc-toprow" style="margin-top:.6rem;">
           <div class="field">
@@ -120,7 +123,7 @@
   <script src="assets/js/mopsos-text.js"></script>
   <script src="assets/js/mopsos-shared.js"></script>
   <script src="assets/js/compound-engine.js?v=5"></script>
-  <script src="assets/js/encoder-store.js?v=4"></script>
-  <script src="assets/js/compound-encoder.js?v=6"></script>
+  <script src="assets/js/encoder-store.js?v=5"></script>
+  <script src="assets/js/compound-encoder.js?v=7"></script>
 </body>
 </html>

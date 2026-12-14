@@ -31,8 +31,9 @@
   const endingClass = (conj, tense) => ((conj === "s" || conj === "c") && (tense === "f" || tense === "t") ? conj + "f" : conj);
   const endingTag = (conj, tense, m, voice) => {
     if (isMiddle(voice) || String(m) === MIDDLE_NUM) return MIDDLE_TAG;
-    const c = TAGS[endingClass(conj, tense)];
-    return (c && c.tags[String(m)]) || "";
+    const own = (o, k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
+    const c = own(TAGS, endingClass(conj, tense));
+    return (c && own(c.tags, String(m))) || "";
   };
   const endingOptions = (conj, tense, voice) => {
     if (isMiddle(voice)) return [{ m: MIDDLE_NUM, tag: MIDDLE_TAG }];

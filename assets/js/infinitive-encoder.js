@@ -21,13 +21,14 @@
   const VAR_SRC = [["mss", "the manuscripts"], ["papyrus", "a papyrus"], ["quotation", "an ancient quotation"], ["conjecture", "an editor's conjecture"]];
   const VAR_KIND = [["other", "a different infinitive"], ["not", "not an infinitive"], ["spelling", "the same infinitive, spelled differently"]];
   const SINGLE_MS = { hh2: "The Hymn to Demeter survives in a single manuscript (M), so another reading here is nearly always an editor's conjecture." };
+  const singleMs = (doc) => (Object.prototype.hasOwnProperty.call(SINGLE_MS, doc) ? SINGLE_MS[doc] : "");
   // What a word set aside as not an infinitive is instead.
   const NOT_WHY = [["participle", "a participle"], ["imperative", "an imperative"], ["finite", "another finite form"], ["noun", "a noun or adjective"], ["other", "something else"]];
   const COLUMNS = ["work", "book", "verse", "form", "lemma", "tense", "voice", "conjugation", "morpheme", "metrical_shape", "metrical_stem_shape", "uncertain", "note",
     "overlength", "overlength_closed_by", "overlength_syllable", "variant", "variant_source", "variant_readings", "variant_kinds"];
   // A record's variant readings: [{ form, kind }]. Records saved before there could
   // be more than two kept them as v1, v1k, v2, v2k.
-  const varsOf = (r) => (Array.isArray(r.vars) ? r.vars : [[r.v1, r.v1k], [r.v2, r.v2k]].filter(([f]) => f).map(([form, kind]) => ({ form, kind: kind || "" })));
+  const varsOf = (r) => (Array.isArray(r.vars) ? r.vars.filter((v) => v && typeof v === "object") : [[r.v1, r.v1k], [r.v2, r.v2k]].filter(([f]) => f).map(([form, kind]) => ({ form, kind: kind || "" })));
 
   /* ---- store ---------------------------------------------------------- */
   const S = { text: null, lines: [], flat: [], pos: -1, onlyTodo: false, rendered: null };
@@ -369,7 +370,7 @@
       '<button type="button" class="fig-dl enc-var-add" data-act="vr-add">Add a reading</button>';
   }
   function variantHtml() {
-    const yes = F.vr === "yes", note = SINGLE_MS[F.doc];
+    const yes = F.vr === "yes", note = singleMs(F.doc);
     return '<div class="word-inline"><div class="enc-sub" style="margin-top:0">Variant reading</div>' +
       '<div class="enc-mem"><div class="field"><label for="fVar"><strong>Manuscripts and editions</strong></label><select id="fVar">' +
       options(VAR, F.vr).replace('<option value=""></option>', '<option value="">not checked</option>') + "</select></div>" +
@@ -654,7 +655,7 @@
       F.vr = el.value;
       body.querySelectorAll("[data-var]").forEach((x) => { x.hidden = F.vr !== "yes"; });
       // One manuscript: another reading is an editor's.
-      if (F.vr === "yes" && !F.vrSrc && SINGLE_MS[F.doc]) { F.vrSrc = "conjecture"; $("fVarSrc").value = "conjecture"; }
+      if (F.vr === "yes" && !F.vrSrc && singleMs(F.doc)) { F.vrSrc = "conjecture"; $("fVarSrc").value = "conjecture"; }
     } else if (el.id === "fVarSrc") F.vrSrc = el.value;
     else if (el.classList.contains("vr-form")) {
       const row = el.closest(".enc-var-row"), kind = row.querySelector(".vr-kind"), v = toGreek(el.value).trim();
@@ -755,7 +756,7 @@
   // Overlength and variant readings, in words, for the table.
   function extrasOf(r) {
     const out = [];
-    if (r.ovl && r.ovl !== "none") out.push(label(OVL, r.ovl).split(":")[0] + (r.ovlCause ? " (" + label(OVL_CAUSE, r.ovlCause) + ")" : ""));
+    if (r.ovl && r.ovl !== "none") out.push(String(label(OVL, r.ovl)).split(":")[0] + (r.ovlCause ? " (" + label(OVL_CAUSE, r.ovlCause) + ")" : ""));
     if (r.vr === "none") out.push("no other reading");
     else if (r.vr === "yes") {
       const rd = varsOf(r).map((v) => v.form + (v.kind ? ", " + label(VAR_KIND, v.kind) : "")).join("; ");
@@ -765,15 +766,15 @@
   }
   function sorted() {
     return [...store.inf.entries()].filter(([, r]) => !filterDoc || r.doc === filterDoc)
-      .sort((a, b) => (a[1].work + a[1].book).localeCompare(b[1].work + b[1].book) || (parseInt(a[1].line, 10) - parseInt(b[1].line, 10)));
+      .sort((a, b) => (String(a[1].work || "") + String(a[1].book || "")).localeCompare(String(b[1].work || "") + String(b[1].book || "")) || (parseInt(a[1].line, 10) - parseInt(b[1].line, 10)));
   }
   function renderEntries() {
     const list = sorted(), docs = [...new Set([...store.inf.values()].map((r) => r.doc))];
     const titleOf = (d) => { const t = allTexts().find((x) => x.id === d); return t ? (t.group === "Homeric Hymns" ? "Hymn " : "") + t.title : "Typed by hand"; };
     const rows = list.slice(0, 400).map(([id, r]) => '<tr><td class="enc-greek">' + esc(r.form) + '</td><td class="enc-greek">' + esc(r.lemma) + "</td><td>" + esc(label(TENSES, r.tense)) + " " + esc(label(VOICES, r.voice)) +
       '</td><td>' + esc(label(CONJ, r.conj)) + '</td><td><span class="pdg-form">' + esc(r.tag) + "</span></td><td>" + esc(r.shape) + "</td><td>" + esc(r.stem) + "</td><td>" + esc(r.work) + " " + esc(r.book) + "." + esc(r.line) + "</td><td>" +
-      (r.unc ? '<span class="cmp-warn">Uncertain</span> ' : "") + esc([r.note || ""].concat(extrasOf(r)).filter(Boolean).join(" · ")) + '</td><td style="white-space:nowrap"><button class="fig-dl" data-edit="' + id + '">Edit</button> <button class="fig-dl" data-del="' + id + '">' + (confirmDel === id ? "Remove it?" : "Remove") + "</button></td></tr>").join("");
-    const nots = [...store.nin.entries()].sort((a, b) => a[1].k.localeCompare(b[1].k, "el"));
+      (r.unc ? '<span class="cmp-warn">Uncertain</span> ' : "") + esc([r.note || ""].concat(extrasOf(r)).filter(Boolean).join(" · ")) + '</td><td style="white-space:nowrap"><button class="fig-dl" data-edit="' + esc(id) + '">Edit</button> <button class="fig-dl" data-del="' + esc(id) + '">' + (confirmDel === id ? "Remove it?" : "Remove") + "</button></td></tr>").join("");
+    const nots = [...store.nin.entries()].sort((a, b) => String(a[1].k || "").localeCompare(String(b[1].k || ""), "el"));
     $("entriesIn").innerHTML =
       '<div class="card"><h2>1. Encoded infinitives</h2><div class="field" style="max-width:340px"><label for="infFilter"><strong>Text</strong></label><select id="infFilter"><option value="">All texts (' + store.inf.size + ")</option>" +
       docs.map((d) => '<option value="' + esc(d) + '"' + (d === filterDoc ? " selected" : "") + ">" + esc(titleOf(d)) + "</option>").join("") + "</select></div>" +
@@ -781,7 +782,7 @@
         (list.length > 400 ? '<p class="help">Showing the first 400 of ' + list.length + ". Choose a text to see the rest.</p>" : "")
         : '<p class="help">Saved infinitives will appear here.</p>') + "</div>" +
       '<div class="card"><h2>2. Marked as not infinitives</h2>' +
-      (nots.length ? '<p class="help">Click a word to start flagging it again.</p><div class="enc-chips">' + nots.map(([id, n]) => '<button type="button" class="fig-dl enc-greek" data-unnot="' + id + '"' + (n.why ? ' title="' + esc(label(NOT_WHY, n.why)) + '"' : "") + ">" + esc(n.form) + (n.why ? ' <span class="help">' + esc(label(NOT_WHY, n.why)) + "</span>" : "") + "</button>").join("") + "</div>" : '<p class="help">None yet.</p>') + "</div>";
+      (nots.length ? '<p class="help">Click a word to start flagging it again.</p><div class="enc-chips">' + nots.map(([id, n]) => '<button type="button" class="fig-dl enc-greek" data-unnot="' + esc(id) + '"' + (n.why ? ' title="' + esc(label(NOT_WHY, n.why)) + '"' : "") + ">" + esc(n.form) + (n.why ? ' <span class="help">' + esc(label(NOT_WHY, n.why)) + "</span>" : "") + "</button>").join("") + "</div>" : '<p class="help">None yet.</p>') + "</div>";
     $("infFilter").onchange = (ev) => { filterDoc = ev.target.value; renderEntries(); };
   }
   $("entriesIn").addEventListener("click", (ev) => {
@@ -805,7 +806,7 @@
 
   /* ---- export panel ---------------------------------------------------- */
   function rowsForExport() {
-    return [...store.inf.values()].sort((a, b) => a.work.localeCompare(b.work) || (parseInt(a.book, 10) - parseInt(b.book, 10)) || (parseInt(a.line, 10) - parseInt(b.line, 10)))
+    return [...store.inf.values()].sort((a, b) => String(a.work || "").localeCompare(String(b.work || "")) || (parseInt(a.book, 10) - parseInt(b.book, 10)) || (parseInt(a.line, 10) - parseInt(b.line, 10)))
       .map((r) => [r.work, r.book, r.line, r.form, r.lemma, r.tense, r.voice, r.conj, r.morph, r.shape, r.stem, r.unc ? "1" : "0", r.note || "",
         r.ovl || "", r.ovlCause || "", r.ovlSyl || "", r.vr || "", r.vrSrc || "", varsOf(r).map((v) => v.form).join("|"), varsOf(r).map((v) => v.kind).join("|")]);
   }

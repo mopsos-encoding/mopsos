@@ -33,7 +33,8 @@
 
   /* ---- one line ------------------------------------------------------------ */
   const lexKey = (form) => form.normalize("NFD").replace(/̀/g, "́").toLowerCase().normalize("NFC").replace(/[’ʼ'᾽]/g, "");
-  const cleanMap = (m) => { const o = {}; Object.keys(m || {}).forEach((k) => { if (m[k] !== "" && m[k] != null) o[k] = m[k]; }); return o; };
+  // A map of overrides by position in the line. Only a position and a plain value are kept.
+  const cleanMap = (m) => { const o = {}; Object.keys(m && typeof m === "object" ? m : {}).forEach((k) => { const v = m[k]; if (/^\d+$/.test(k) && v !== "" && (typeof v === "string" || typeof v === "number")) o[k] = v; }); return o; };
   function compute(l) {
     const ov = store.vln.get(l.id) || null, raw = l.raw;
     l.ov = ov;
@@ -58,7 +59,7 @@
     l.wau = wau.filter((x) => wauStatus(x[1]) !== "none");
     l.cand = cand;
     const over = ov ? { q: cleanMap(ov.q), div: cleanMap(ov.div), syn: cleanMap(ov.syn), wt: cleanMap(ov.wt) } : {};
-    l.opts = { hints, wau: l.wau.map((x) => x[0]), over, pat: (ov && ov.pat) || undefined };
+    l.opts = { hints, wau: l.wau.map((x) => x[0]), over, pat: ov && V.PATTERNS.includes(ov.pat) ? ov.pat : undefined };
     l.res = V.analyze(l.text, l.opts);
     l.free = l.opts.pat ? V.analyze(l.text, Object.assign({}, l.opts, { pat: undefined })) : l.res;
     l.resW = l.wau.length ? V.analyze(l.text, Object.assign({}, l.opts, { useW: true })) : null;
@@ -231,7 +232,7 @@
       '<span class="vs-meta"><span class="vs-marks">' + (res.ok ? esc(V.scansionString(res)) : "no scansion") + "</span>" + chips + "</span></span></div>";
   }
   function renderReader() {
-    const f = FILTERS[S.filter] || FILTERS.all;
+    const f = (Object.prototype.hasOwnProperty.call(FILTERS, S.filter) && FILTERS[S.filter]) || FILTERS.all;
     S.shown = S.lines.filter(f).map((l) => l.i);
     $("lines").innerHTML = S.shown.length ? S.shown.map((i) => lineHtml(S.lines[i])).join("") : '<p class="help" style="margin:.4rem;">No line of this text fits.</p>';
   }
@@ -546,7 +547,7 @@
   fetch(DATA + "index.json").then((r) => { if (!r.ok) throw new Error("index"); return r.json(); }).then((index) => {
     S.index = index;
     const saved = kit.load();
-    S.filter = FILTERS[saved.filter] ? saved.filter : "all";
+    S.filter = typeof saved.filter === "string" && Object.prototype.hasOwnProperty.call(FILTERS, saved.filter) ? saved.filter : "all";
     $("showSel").value = S.filter;
     populateTexts();
     renderCounts();

@@ -968,14 +968,14 @@
       '<td><span class="pdg-form">' + esc(a.m2) + '</span><span class="pdg-c">' + esc(tagOf(a.m2c, a.m2s)) + "</span></td>" +
       (i === 0 ? '<td rowspan="' + e.analyses.length + '">' + (counts.get(e.lemma) || 0) + "</td>" +
         '<td rowspan="' + e.analyses.length + '">' + (incomplete(e) ? '<span class="cmp-warn">Incomplete</span> ' : "") + esc(e.note || "") + "</td>" +
-        '<td rowspan="' + e.analyses.length + '" style="white-space:nowrap"><button class="fig-dl" data-edit="' + id + '">Edit</button> <button class="fig-dl" data-del="' + id + '">' + (confirmDel === id ? "Delete it?" : "Delete") + "</button></td>" : "") + "</tr>").join("");
+        '<td rowspan="' + e.analyses.length + '" style="white-space:nowrap"><button class="fig-dl" data-edit="' + esc(id) + '">Edit</button> <button class="fig-dl" data-del="' + esc(id) + '">' + (confirmDel === id ? "Delete it?" : "Delete") + "</button></td>" : "") + "</tr>").join("");
     const rows = ents.map((x) => [x[1].lemma, entryRow(x)]).concat(derivs.map((d) => [d.word, derivRow(d)]))
       .sort((a, b) => E.strip(a[0]).localeCompare(E.strip(b[0]), "el")).map((x) => x[1]).join("");
     const atts = [...store.att.entries()].filter(([, a]) => !attText || a.doc === attText)
       .sort((a, b) => (a[1].work + a[1].book).localeCompare(b[1].work + b[1].book) || (parseInt(a[1].line, 10) - parseInt(b[1].line, 10)));
     const docs = [...new Set([...store.att.values()].map((a) => a.doc))];
     const titleOf = (d) => { const t = allTexts().find((x) => x.id === d); return t ? (t.group === "Homeric Hymns" ? "Hymn " : "") + t.title : (d === "misc" ? "Typed by hand" : d); };
-    const attRows = atts.slice(0, 400).map(([id, a]) => '<tr><td class="enc-greek">' + esc(a.lemma) + (a.star ? " (*)" : "") + "</td><td>" + esc(a.work) + "</td><td>" + esc(a.book) + "</td><td>" + esc(a.line) + '</td><td class="enc-greek">' + esc(a.form) + '</td><td><button class="fig-dl" data-unatt="' + id + '">Remove</button></td></tr>').join("");
+    const attRows = atts.slice(0, 400).map(([id, a]) => '<tr><td class="enc-greek">' + esc(a.lemma) + (a.star ? " (*)" : "") + "</td><td>" + esc(a.work) + "</td><td>" + esc(a.book) + "</td><td>" + esc(a.line) + '</td><td class="enc-greek">' + esc(a.form) + '</td><td><button class="fig-dl" data-unatt="' + esc(id) + '">Remove</button></td></tr>').join("");
     const nots = [...store.not.entries()].sort((a, b) => a[1].k.localeCompare(b[1].k, "el"));
     $("entriesIn").innerHTML =
       '<div class="card"><h2>1. New compounds</h2><div class="field" style="max-width:340px"><label for="entryQ"><strong>Search</strong> <span class="help">headwords, members and derivatives</span></label><input type="text" id="entryQ" value="' + esc(entryQuery) + '"></div>' +
@@ -987,7 +987,7 @@
         (atts.length > 400 ? '<p class="help">Showing the first 400 of ' + atts.length + ". Choose a text to see the rest.</p>" : "")
         : '<p class="help">Logged attestations will appear here.</p>') + "</div>" +
       '<div class="card"><h2>3. Marked as not compounds</h2>' +
-      (nots.length ? '<p class="help">Click a word to start flagging it again.</p><div class="enc-chips">' + nots.map(([id, n]) => '<button type="button" class="fig-dl enc-greek" data-unnot="' + id + '">' + esc(n.form) + "</button>").join("") + "</div>" : '<p class="help">None yet.</p>') + "</div>";
+      (nots.length ? '<p class="help">Click a word to start flagging it again.</p><div class="enc-chips">' + nots.map(([id, n]) => '<button type="button" class="fig-dl enc-greek" data-unnot="' + esc(id) + '">' + esc(n.form) + "</button>").join("") + "</div>" : '<p class="help">None yet.</p>') + "</div>";
     const qEl = $("entryQ");
     qEl.oninput = () => { entryQuery = qEl.value; renderEntries(); const el = $("entryQ"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
     $("attFilter").onchange = (ev) => { attText = ev.target.value; renderEntries(); };

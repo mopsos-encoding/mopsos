@@ -1,8 +1,9 @@
 /* ============================================================================
- *  ENCODER KIT: what the compound and infinitive encoder pages share. The site is
- *  static, so a decision is first kept in this browser and then sent to the team's
- *  Google Sheet (scripts/encoder_sheet.gs), whose web app address is in the page's
- *  data-sheet-url. The outbox holds what the sheet has not confirmed; it survives
+ *  ENCODER KIT: what the compound, infinitive and verse encoder pages share. The
+ *  site is static, so a decision is first kept in this browser and then sent to the
+ *  team's Google Sheet (scripts/encoder_sheet.gs), whose web app address is in the
+ *  page's data-sheet-url. The sheet answers only to a request that carries a
+ *  person's access key. The outbox holds what the sheet has not confirmed; it survives
  *  a reload, so a dropped connection loses nothing. Sending is safe to repeat,
  *  because the sheet replaces a record by its id.
  * ========================================================================== */
@@ -66,7 +67,7 @@ window.EncoderKit = (function () {
     };
     function planFor(textId, lines) {
       if (plan && plan.lines === lines) return plan;
-      const list = texts[textId] || [], of = [], span = new Map();
+      const list = (Object.prototype.hasOwnProperty.call(texts, textId) && texts[textId]) || [], of = [], span = new Map();
       lines.forEach((l, i) => {
         const n = parseInt(l.n, 10), p = at(list, n);
         of[i] = p;
@@ -222,13 +223,34 @@ window.EncoderKit = (function () {
   const csvCell = (v) => { const s = String(v == null ? "" : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const csv = (rows) => rows.map((r) => r.map(csvCell).join(",")).join("\n");
 
+  /* What may enter the store, wherever it comes from (the sheet, this browser's
+   * storage, a backup file): an id the pages could have made, and a plain object.
+   * The sheet script applies the same test (scripts/encoder_sheet.gs). */
+  const KEY_AT = "mopsos-sheet-key";
+  const ID_OK = /^[A-Za-z0-9 _.:|,+*=-]{1,64}$/;
+  const isRecord = (v) => v != null && typeof v === "object" && !Array.isArray(v);
+  // No field, at any depth, may be named after something every object already has:
+  // such a record would break the page wherever the field is read as text.
+  const RESERVED = ["__proto__", "constructor", "prototype", "toString", "valueOf"];
+  const tame = (v, depth) => v == null || typeof v !== "object" || (depth < 12 && Object.keys(v).every((k) => !RESERVED.includes(k) && tame(v[k], depth + 1)));
+  const goodValue = (v) => isRecord(v) && tame(v, 0);
+  const idOk = (id) => typeof id === "string" && ID_OK.test(id);
+  const goodEntry = (e) => Array.isArray(e) && idOk(e[0]) && goodValue(e[1]);
+  const list = (v) => (Array.isArray(v) ? v : []);
+
   /* cfg: key (browser storage), kinds (record types this page keeps), url (sheet
    * web app, or ""), ui() (page state to remember), onRemote(kinds) (records
-   * arrived from the sheet). */
+   * arrived from the sheet).
+   * The sheet answers only to a request that carries an access key. Each person
+   * types theirs once; it is kept in this browser, apart from the records, and is
+   * never part of a backup file. Without a key the page still works and holds
+   * every change until one is entered. */
   function createStore(cfg) {
     const url = cfg.url || "", rows = {};
     cfg.kinds.forEach((k) => { rows[k] = new Map(); });
-    let outbox = {}, sheetState = url ? "connecting" : "off";
+    let accessKey = "";
+    try { accessKey = localStorage.getItem(KEY_AT) || ""; } catch (e) { /* no storage: ask on each visit */ }
+    let outbox = {}, sheetState = !url ? "off" : accessKey ? "connecting" : "locked", keyRefused = false, keyBox = null;
     let sendTimer = null, sending = false, retryDelay = 5000, lastPull = 0, sheetJoined = false;
     let unbacked = 0, storageOk = true, saveTimer = null;
 
@@ -251,14 +273,19 @@ window.EncoderKit = (function () {
         const raw = localStorage.getItem(cfg.key);
         if (!raw) return {};
         const o = JSON.parse(raw);
-        cfg.kinds.forEach((k) => { (o[k] || []).forEach(([id, v]) => rows[k].set(id, v)); });
-        unbacked = o.unbacked || 0;
-        outbox = o.outbox || {};
+        if (!isRecord(o)) return {};
+        cfg.kinds.forEach((k) => { list(o[k]).filter(goodEntry).forEach(([id, v]) => rows[k].set(id, v)); });
+        unbacked = Number(o.unbacked) || 0;
+        outbox = {};
+        if (isRecord(o.outbox)) Object.values(o.outbox).forEach((c) => {
+          if (c && cfg.kinds.includes(c.kind) && idOk(c.id) && (c.value === null || goodValue(c.value))) outbox[c.kind + "|" + c.id] = { kind: c.kind, id: c.id, value: c.value };
+        });
         sheetJoined = !!o.sheetJoined;
         return o;
       } catch (e) { return {}; }
     }
     function put(kind, id, value) {
+      if (!cfg.kinds.includes(kind) || !idOk(id) || !(value == null || goodValue(value))) return;
       if (value == null) rows[kind].delete(id); else rows[kind].set(id, value);
       unbacked++;
       if (url) { outbox[kind + "|" + id] = { kind, id, value: value == null ? null : value }; queueSend(400); }
@@ -266,32 +293,93 @@ window.EncoderKit = (function () {
     }
     function refresh() {
       const el = $("sync"), waiting = Object.keys(outbox).length;
-      el.className = !storageOk || sheetState === "waiting" ? "small-muted cmp-warn" : "small-muted";
+      el.className = !storageOk || sheetState === "waiting" || sheetState === "locked" ? "small-muted cmp-warn" : "small-muted";
       if (!storageOk && sheetState !== "saved") el.textContent = "This browser is not keeping your work. Save a backup under Export before you close this page.";
       else if (sheetState === "off") el.textContent = unbacked ? "Saved in this browser · " + plural(unbacked, "change") + " since your last backup" : "Saved in this browser";
+      else if (sheetState === "locked") el.textContent = "Saved in this browser only · " + (keyRefused ? "the team sheet did not accept that access key. Enter it again." : "enter your access key to reach the team sheet.");
       else if (sheetState === "waiting") el.textContent = "Saved in this browser · " + plural(waiting, "change") + " waiting to reach the team sheet. Keep working; they will send on their own.";
       else if (sheetState === "sending") el.textContent = "Saving to the team sheet…";
       else if (sheetState === "connecting") el.textContent = "Connecting to the team sheet…";
       else el.textContent = "Saved to the team sheet";
     }
     function setSheet(state) { sheetState = state; refresh(); }
+    const open = () => !!url && !!accessKey && sheetState !== "locked";
+
+    // One request to the sheet. Always a POST, so the key travels in the body;
+    // text/plain keeps it a simple request, which Apps Script can answer.
+    async function call(payload) {
+      const sent = accessKey;
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ key: sent }, payload)) });
+      const o = await r.json();
+      if (isRecord(o) && o.error === "unauthorized") {
+        // A key the sheet turns down is not kept, unless a newer one was typed meanwhile.
+        if (accessKey === sent) {
+          accessKey = "";
+          try { localStorage.removeItem(KEY_AT); } catch (e) { /* nothing was kept */ }
+          keyRefused = true;
+          setSheet("locked");
+          showKeyBox(true);
+        }
+        throw new Error("unauthorized");
+      }
+      return isRecord(o) ? o : {};
+    }
+    function useKey(value) {
+      accessKey = value;
+      try { localStorage.setItem(KEY_AT, value); } catch (e) { /* kept for this visit only */ }
+      keyRefused = false;
+      retryDelay = 5000;
+      setSheet("connecting");
+      pull();
+      queueSend(300);
+    }
+    // The key field, built once beside the status line. No markup is parsed here.
+    function buildKeyBox() {
+      const make = (tag, props) => Object.assign(document.createElement(tag), props);
+      const toggle = make("button", { type: "button", className: "fig-dl enc-key-btn", textContent: "Access key" });
+      const input = make("input", { type: "password", className: "enc-key-input", autocomplete: "off", spellcheck: false, placeholder: "Access key" });
+      input.setAttribute("aria-label", "Access key for the team sheet");
+      const go = make("button", { type: "button", className: "fig-dl", textContent: "Connect" });
+      keyBox = make("span", { className: "enc-key", hidden: true });
+      keyBox.append(input, go);
+      $("sync").after(toggle, keyBox);
+      const submit = () => {
+        const value = input.value.trim();
+        if (value.length < 16) { toast("An access key has at least 16 characters."); input.focus(); return; }
+        input.value = "";
+        keyBox.hidden = true;
+        useKey(value);
+      };
+      toggle.addEventListener("click", () => showKeyBox(keyBox.hidden));
+      go.addEventListener("click", submit);
+      // Keys typed here are the field's own: the page's shortcuts stay out of it.
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+        else if (ev.key === "Escape") keyBox.hidden = true;
+      });
+    }
+    function showKeyBox(show) {
+      if (!keyBox) return;
+      keyBox.hidden = !show;
+      if (show && document.activeElement === document.body) keyBox.querySelector("input").focus();
+    }
+
     function queueSend(ms) {
-      if (!url) return;
+      if (!open()) return;
       clearTimeout(sendTimer);
       sendTimer = setTimeout(send, ms);
     }
     async function send() {
-      if (!url || sending) return;
+      if (!open() || sending) return;
       const keys = Object.keys(outbox).slice(0, 250);
       if (!keys.length) { setSheet("saved"); return; }
       const batch = keys.map((k) => outbox[k]);
       sending = true;
       setSheet("sending");
       try {
-        // text/plain keeps this a simple request, which Apps Script can answer.
-        const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ changes: batch }) });
-        const o = await r.json();
-        // The sheet drops kinds it does not know and still says ok, so a save
+        const o = await call({ changes: batch });
+        // The sheet drops what it does not accept and still says ok, so a save
         // only counts once every record is accepted.
         if (!o.ok || o.saved !== batch.length) throw new Error(o.error || "not accepted");
         // A record changed again while this was in flight goes out in the next batch.
@@ -302,6 +390,7 @@ window.EncoderKit = (function () {
         if (Object.keys(outbox).length) queueSend(50); else setSheet("saved");
       } catch (e) {
         sending = false;
+        if (sheetState === "locked") return;
         setSheet("waiting");
         queueSend(retryDelay);
         retryDelay = Math.min(retryDelay * 2, 120000);
@@ -309,20 +398,21 @@ window.EncoderKit = (function () {
     }
     // Bring in what others have saved. Records with unsent changes here are left alone.
     async function pull() {
-      if (!url) return;
+      if (!open()) return;
       lastPull = Date.now();
       try {
-        const r = await fetch(url);
-        const o = await r.json();
-        if (!o.ok) throw new Error(o.error || "refused");
+        const o = await call({ action: "pull" });
+        // A sheet script from before access keys answers without a version.
+        if (!o.ok || !(o.v >= 2)) throw new Error(o.error || "refused");
         const changed = new Set();
-        cfg.kinds.forEach((kind) => (o[kind] || []).forEach(([id, v]) => {
+        cfg.kinds.forEach((kind) => list(o[kind]).filter(goodEntry).forEach(([id, v]) => {
           if (outbox[kind + "|" + id] || JSON.stringify(rows[kind].get(id)) === JSON.stringify(v)) return;
           rows[kind].set(id, v);
           changed.add(kind);
         }));
-        (o.deleted || []).forEach(([kind, id]) => {
-          if (!rows[kind] || outbox[kind + "|" + id] || !rows[kind].delete(id)) return;
+        list(o.deleted).forEach((d) => {
+          const kind = list(d)[0], id = String(list(d)[1]);
+          if (!cfg.kinds.includes(kind) || outbox[kind + "|" + id] || !rows[kind].delete(id)) return;
           changed.add(kind);
         });
         if (changed.size) { save(); cfg.onRemote(changed); }
@@ -331,7 +421,7 @@ window.EncoderKit = (function () {
         if (!sheetJoined) {
           sheetJoined = true;
           const there = new Set();
-          cfg.kinds.forEach((kind) => (o[kind] || []).forEach(([id]) => there.add(kind + "|" + id)));
+          cfg.kinds.forEach((kind) => list(o[kind]).filter(goodEntry).forEach(([id]) => there.add(kind + "|" + id)));
           cfg.kinds.forEach((kind) => rows[kind].forEach((value, id) => {
             const k = kind + "|" + id;
             if (!there.has(k) && !outbox[k]) outbox[k] = { kind, id, value };
@@ -348,10 +438,12 @@ window.EncoderKit = (function () {
       refresh();
       addEventListener("pagehide", saveNow);
       if (!url) return;
+      buildKeyBox();
+      if (!accessKey) showKeyBox(true);
       addEventListener("online", () => queueSend(0));
       addEventListener("pagehide", () => {
-        const list = Object.values(outbox).slice(0, 250);
-        if (list.length && navigator.sendBeacon) navigator.sendBeacon(url, new Blob([JSON.stringify({ changes: list })], { type: "text/plain;charset=utf-8" }));
+        const waiting = Object.values(outbox).slice(0, 250);
+        if (open() && waiting.length && navigator.sendBeacon) navigator.sendBeacon(url, new Blob([JSON.stringify({ key: accessKey, changes: waiting })], { type: "text/plain;charset=utf-8" }));
       });
       document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastPull > 60000) pull(); });
       pull();
@@ -361,6 +453,5 @@ window.EncoderKit = (function () {
     function markBackedUp() { unbacked = 0; saveNow(); }
     return { rows, url, put, save, saveNow, load, start, refresh, markBackedUp };
   }
-
   return { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations };
 })();

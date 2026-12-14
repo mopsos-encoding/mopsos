@@ -4,6 +4,10 @@
 .enc-toast[hidden] { display: none; }
 .enc-toprow { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem .8rem; }
 .enc-toprow .field { flex: 1 1 240px; margin-bottom: 0; }
+/* The access key for the team sheet, beside the status line. */
+.enc-key { display: inline-flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+.enc-key[hidden] { display: none; }
+.enc-key-input { width: 17rem; max-width: 100%; }
 .enc-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: .8rem; align-items: start; margin-top: .6rem; }
 .enc-lines { max-height: calc(100vh - 5rem); min-height: 420px; padding: .55rem .7rem .9rem; }
 .enc-form { position: sticky; top: .6rem; min-width: 0; }

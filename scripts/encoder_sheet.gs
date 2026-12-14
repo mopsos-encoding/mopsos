@@ -7,7 +7,30 @@
  * the page reads back: json holds the record exactly as the page saved it, split
  * across rows when it is too long for one cell. Change records in the page, not
  * here; edits to the visible cells are not read back.
+ *
+ * ACCESS. The web app's address is public, so every request has to carry an access
+ * key. Keys are kept out of this file, in Project Settings > Script properties: one
+ * property per person, named KEY_ and then a label (KEY_elisa, KEY_spiros), whose
+ * value is that person's key, at least 16 characters. To take someone's access away,
+ * delete their property. No property, no access for anyone.
+ *
+ * After changing this file: Deploy > Manage deployments > edit > Version: New version.
+ * A deployment left on an older version keeps running the older code, so archive
+ * every deployment that is not updated.
  */
+
+const VERSION = 2;
+const MIN_KEY = 16;
+// Record ids are made by the pages: letters, digits, a space and a little punctuation.
+const ID_OK = /^[A-Za-z0-9 _.:|,+*=-]{1,64}$/;
+const MAX_RECORD = 500000;   // characters of JSON in one record; a pasted text can be large
+
+function keyLabel(key) {
+  if (typeof key !== "string" || key.length < MIN_KEY) return "";
+  const props = PropertiesService.getScriptProperties().getProperties();
+  return Object.keys(props).find((name) => name.indexOf("KEY_") === 0 && props[name] === key) || "";
+}
+const refused = () => reply({ ok: false, error: "unauthorized", v: VERSION });
 
 const TABS = {
   ent: {
@@ -136,20 +159,34 @@ function noteDeletions(changes) {
   append(sh, changes.filter((c) => c.value == null).map((c) => [c.kind, c.id, now]));
 }
 
+// A change the sheet will keep: a known kind, an id the pages could have made,
+// and either null (a deletion) or a plain object of a sensible size.
+function accepted(c) {
+  if (!c || typeof c.kind !== "string" || !Object.prototype.hasOwnProperty.call(TABS, c.kind)) return false;
+  if (typeof c.id !== "string" || !ID_OK.test(c.id)) return false;
+  if (c.value === null) return true;
+  return typeof c.value === "object" && !Array.isArray(c.value) && JSON.stringify(c.value).length <= MAX_RECORD;
+}
+
+// Everything goes through doPost, reading included, so that the key travels in
+// the request body and never in an address.
 function doPost(e) {
+  let body = null;
+  try { body = JSON.parse(e.postData.contents); } catch (err) { /* refused below */ }
+  if (!body || typeof body !== "object" || !keyLabel(body.key)) return refused();
+  if (body.action === "pull") return readAll();
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(25000)) return reply({ ok: false, error: "busy" });
+  if (!lock.tryLock(25000)) return reply({ ok: false, error: "busy", v: VERSION });
   try {
-    const changes = (JSON.parse(e.postData.contents).changes || []).slice(0, MAX_CHANGES)
-      .filter((c) => TABS[c.kind] && typeof c.id === "string" && c.id.length <= 64 && (c.value === null || typeof c.value === "object"));
+    const changes = (Array.isArray(body.changes) ? body.changes : []).slice(0, MAX_CHANGES).filter(accepted);
     Object.keys(TABS).forEach((kind) => {
       const mine = changes.filter((c) => c.kind === kind);
       if (mine.length) writeKind(kind, mine);
     });
     if (changes.length) noteDeletions(changes);
-    return reply({ ok: true, saved: changes.length });
+    return reply({ ok: true, saved: changes.length, v: VERSION });
   } catch (err) {
-    return reply({ ok: false, error: String(err) });
+    return reply({ ok: false, error: String(err), v: VERSION });
   } finally {
     lock.releaseLock();
   }
@@ -160,7 +197,7 @@ function readKind(kind) {
   if (last < 2) return [];
   const parts = new Map();
   sh.getRange(2, t.head.length + 2, last - 1, 2).getValues().forEach(([id, json]) => {
-    if (id) parts.set(String(id), (parts.get(String(id)) || "") + json);
+    if (ID_OK.test(String(id))) parts.set(String(id), (parts.get(String(id)) || "") + json);
   });
   const out = [];
   parts.forEach((json, id) => {
@@ -169,14 +206,19 @@ function readKind(kind) {
   return out;
 }
 
-function doGet() {
+function readAll() {
   try {
-    const out = { ok: true };
+    const out = { ok: true, v: VERSION };
     Object.keys(TABS).forEach((kind) => { out[kind] = readKind(kind); });
     const sh = deletedTab(), last = sh.getLastRow();
     out.deleted = last < 2 ? [] : sh.getRange(2, 1, last - 1, 2).getValues();
     return reply(out);
   } catch (err) {
-    return reply({ ok: false, error: String(err) });
+    return reply({ ok: false, error: String(err), v: VERSION });
   }
+}
+
+// Opening the address in a browser gives nothing away.
+function doGet() {
+  return refused();
 }
