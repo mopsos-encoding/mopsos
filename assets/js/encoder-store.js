@@ -373,7 +373,9 @@ window.EncoderKit = (function () {
     async function send() {
       if (!open() || sending) return;
       const keys = Object.keys(outbox).slice(0, 250);
-      if (!keys.length) { setSheet("saved"); return; }
+      // Nothing to send. While the first answer from the sheet is still awaited,
+      // the status is not "saved" yet: the key may be turned down.
+      if (!keys.length) { if (sheetState !== "connecting") setSheet("saved"); return; }
       const batch = keys.map((k) => outbox[k]);
       sending = true;
       setSheet("sending");
