@@ -575,10 +575,11 @@
   // Letters an editor restored stand in square brackets inside the word, and half
   // brackets may be written as curly braces. They are part of the word; its form is
   // kept without them, and without the dot under a doubtful letter.
-  const WORD = /[Ͱ-Ͽἀ-῿̀-ͯ]+(?:[\[\]{}]+[Ͱ-Ͽἀ-῿̀-ͯ]+)*/g;
+  // Editorial signs inside a word (brackets, half brackets, underlining) belong to it.
+  const WORD = /[Ͱ-Ͽἀ-῿̀-ͯ]+(?:[\[\]{}⟨⟩⟦⟧⸤⸥₍₎<>_]+[Ͱ-Ͽἀ-῿̀-ͯ]+)*/g;
   function tokenize(line) {
     const out = []; let m; WORD.lastIndex = 0;
-    while ((m = WORD.exec(line))) out.push({ form: m[0].normalize("NFD").replace(/[\[\]{}\u0323]/g, "").normalize("NFC"), start: m.index, end: m.index + m[0].length });
+    while ((m = WORD.exec(line))) out.push({ form: m[0].normalize("NFD").replace(/[\[\]{}⟨⟩⟦⟧⸤⸥₍₎<>_\u0323]/g, "").normalize("NFC"), start: m.index, end: m.index + m[0].length });
     return out;
   }
 

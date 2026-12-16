@@ -13,6 +13,15 @@
  *         assets/data/verse/<text>.json            one file per book, poem or hymn
  *         assets/data/verse/lengths.json           vowel lengths learned from Homer
  *
+ * Texts kept in the team sheet and not on the public site are prepared apart:
+ *
+ *     node scripts/build_verse_data.js --shared <texts.json> <out.json>
+ *
+ * reads a backup file of the encoders with pasted texts (txt records), adds to each
+ * what the verse page needs to know about its lines (its "verse" field), and writes
+ * the result as a backup file to restore on the compound page. Nothing is written
+ * to the site's folders. Keep both files out of the repository.
+ *
  * The scansion itself is assets/js/verse-engine.js, the same code the page runs,
  * so a line is stored as its text plus what the engine cannot work out alone:
  * vowel lengths, digamma words, infinitives, repeats. The page scans it again.
@@ -29,6 +38,8 @@ const I = require(path.join(ROOT, "assets/js/infinitive-engine.js"));
 const DATA = path.join(ROOT, "assets", "data"), OUT = path.join(DATA, "verse"), SRC = path.join(__dirname, "verse_sources");
 const TABLES = process.env.VERSE_TABLES || "";
 const strip = V.strip;
+const SHARED = process.argv[2] === "--shared" ? { from: process.argv[3], to: process.argv[4] } : null;
+if (SHARED && !(SHARED.from && SHARED.to)) { console.error("Usage: node scripts/build_verse_data.js --shared <texts.json> <out.json>"); process.exit(1); }
 
 /* ---- reading -------------------------------------------------------------- */
 function readCsv(file) {
@@ -57,6 +68,8 @@ enc.texts.forEach((t) => TEXTS.push({
   id: ENC_ID[t.id] || t.id.replace(/^hh/, "hh-"), work: t.work, book: String(t.book), group: t.group === "Homeric Hymns" ? "Homeric Hymns" : "Hesiod",
   title: t.group === "Homeric Hymns" ? "Hymn " + t.title : t.title, lines: t.lines,
 }));
+const sharedFile = SHARED ? json(SHARED.from) : null;
+if (SHARED) sharedFile.txt.filter(([, v]) => !v.fix).forEach(([id, v]) => TEXTS.push({ id, work: v.work, book: v.book, title: v.title, group: "Shared", lines: v.lines, record: v }));
 // Stretches kept apart as units of their own. A line outside every range
 // belongs to the unit of its whole text.
 const SECTIONS = [
@@ -139,7 +152,7 @@ console.log("Aligning words and lemmas");
 const lexKey = (form) => form.normalize("NFD").replace(/̀/g, "́").toLowerCase().normalize("NFC").replace(/[’ʼ'᾽]/g, "");
 const ALL = [];       // every line, in order
 TEXTS.forEach((t) => {
-  t.rows = t.lines.map(([n, text]) => {
+  t.rows = t.lines.map(([n, text, , frag]) => {
     const tk = V.tokenize(text), rows = (MORPH_WORK[t.work] && byVerse.get(t.work + "|" + t.book + "|" + n)) || [];
     const used = new Set();
     const info = tk.words.map((w) => {
@@ -149,7 +162,7 @@ TEXTS.forEach((t) => {
       const b = bestLemma.get(k);
       return { lemma: b ? b.lemma : "", pos: b ? b.pos : "", row: null, k };
     });
-    const L = { t, n, text: tk.text, words: tk.words, info, unit: unitOf(t.id, n) };
+    const L = { t, n, frag: frag || "", text: tk.text, words: tk.words, info, unit: unitOf(t.id, n) };
     ALL.push(L);
     return L;
   });
@@ -202,7 +215,8 @@ function scanLine(L) {
     const aw = V.analyze(L.text, { hints, wau, useW: true });
     L.withW = aw.ok ? { pat: aw.pat, cost: aw.cost } : null;
   }
-  if (!a.ok) L.review.push("no scansion");
+  if (a.incomplete) L.review = [];
+  else if (!a.ok) L.review.push("no scansion");
   else {
     // A licence that a digamma explains is not a reason to look at the line.
     if (Math.min(a.cost, L.withW ? L.withW.cost : a.cost) >= REVIEW_COST) L.review.push("costly");
@@ -293,7 +307,7 @@ ALL.forEach((L, li) => {
     });
   }
 });
-const refOf = (li) => ALL[li].t.id + " " + ALL[li].n;
+const refOf = (li) => (ALL[li].t.record ? ALL[li].t.title + " fr. " + ALL[li].frag + "." : ALL[li].t.id + " ") + ALL[li].n;
 ALL.forEach((L, li) => {
   const k = L.keys, covered = new Array(k.length).fill(false);
   for (let i = 0; i + 2 < k.length; i++) if (tri.get(k[i] + " " + k[i + 1] + " " + k[i + 2]).length > 1) covered[i] = covered[i + 1] = covered[i + 2] = true;
@@ -352,6 +366,29 @@ ALL.forEach((L) => {
   L.innov = out;
 });
 
+/* ---- texts of the team sheet: written to their own file, and nothing else ------------- */
+const hintString = (L) => { const top = L.words.length; let s = []; for (let i = 0; i < top; i++) s.push(L.hints[i] || ""); while (s.length && !s[s.length - 1]) s.pop(); return s.join(" "); };
+const infOut = (L) => L.inf.map((x) => ({ wi: x.wi, lemma: x.lemma, tense: x.tense, voice: x.voice, conj: x.conj, morph: x.morph, stem: x.stem, src: x.src, rep: x.rep.n ? x.rep : undefined, fam: x.family ? x.family.variants : undefined, att: x.alts.filter((a) => a.attested).map((a) => a.shown) }));
+const innOut = (L) => L.innov.filter((x) => !/synizesis|stop and liquid|digamma|-έειν/.test(x.type)).map((x) => [x.wi, x.type]);   // the page works the others out itself
+if (SHARED) {
+  TEXTS.filter((t) => t.record).forEach((t) => {
+    t.record.verse = t.rows.map((L) => {
+      const o = {}, h = hintString(L), inn = innOut(L);
+      if (h) o.h = h;
+      if (L.wau.length) o.w = L.wau;
+      if (L.inf.length) o.i = infOut(L);
+      if (L.density) o.d = L.density;
+      if (inn.length) o.c = inn;
+      return o;
+    });
+    const c = (f) => t.rows.filter(f).length;
+    console.log(t.title + ": " + t.rows.length + " lines, " + c((L) => L.a.ok) + " scanned, " + c((L) => L.a.incomplete) + " incomplete, " + c((L) => !L.a.ok && !L.a.incomplete) + " without a scansion, " + c((L) => L.review.length) + " to review, " + t.rows.reduce((s, L) => s + L.inf.length, 0) + " infinitives, " + t.rows.reduce((s, L) => s + L.wau.length, 0) + " digamma words");
+  });
+  fs.writeFileSync(SHARED.to, JSON.stringify(sharedFile));
+  console.log("Wrote " + SHARED.to + ", " + (fs.statSync(SHARED.to).size / 1e3).toFixed(0) + " KB");
+  process.exit(0);
+}
+
 /* ---- writing ------------------------------------------------------------------------- */
 console.log("Writing");
 fs.mkdirSync(OUT, { recursive: true });
@@ -362,7 +399,6 @@ const index = {
   sections: SECTIONS, wau: wauSeed.map((x) => ({ id: x.id, head: x.head, status: x.status, note: x.note, keys: x.keys, n: 0, observed: 0, neglected: 0 })), texts: [],
 };
 const wauIndex = new Map(index.wau.map((x) => [x.id, x]));
-const hintString = (L) => { const top = L.words.length; let s = []; for (let i = 0; i < top; i++) s.push(L.hints[i] || ""); while (s.length && !s[s.length - 1]) s.pop(); return s.join(" "); };
 TEXTS.forEach((t) => {
   const lines = t.rows.map((L) => {
     const o = { n: L.n, t: L.text };
@@ -371,10 +407,10 @@ TEXTS.forEach((t) => {
     if (L.wau.length) o.w = L.wau;
     if (L.ref) o.r = L.ref;
     if (L.unit !== t.id) o.u = L.unit;
-    if (L.inf.length) o.i = L.inf.map((x) => ({ wi: x.wi, lemma: x.lemma, tense: x.tense, voice: x.voice, conj: x.conj, morph: x.morph, stem: x.stem, src: x.src, rep: x.rep.n ? x.rep : undefined, fam: x.family ? x.family.variants : undefined, att: x.alts.filter((a) => a.attested).map((a) => a.shown) }));
+    if (L.inf.length) o.i = infOut(L);
     if (L.density) o.d = L.density;
-    const inn = L.innov.filter((x) => !/synizesis|stop and liquid|digamma|-έειν/.test(x.type));   // the page works the others out itself
-    if (inn.length) o.c = inn.map((x) => [x.wi, x.type]);
+    const inn = innOut(L);
+    if (inn.length) o.c = inn;
     const alt = readings.get(t.id + "|" + L.n);
     if (alt) o.alt = alt;
     if (L.a.ok) L.a.sites.forEach((s) => {

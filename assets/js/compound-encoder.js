@@ -94,12 +94,21 @@
   // A text pasted as fragments cites each line by its fragment.
   const bookOf = (l) => l.book || S.text.book;
   const allTexts = () => [...D.texts, ...pasted()];
+  // Texts kept in the team sheet, under the group they name ("Pasted" for one pasted in here).
+  function pastedGroups() {
+    const by = new Map();
+    pasted().slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)).forEach((t) => {
+      const label = !t.group || t.group === "Pasted" ? "Pasted texts" : String(t.group);
+      by.set(label, (by.get(label) || []).concat([t]));
+    });
+    return [...by.entries()];
+  }
   function populateTexts() {
     const sel = $("textSel"), cur = S.text ? S.text.id : "";
     const group = (label, list) => '<optgroup label="' + esc(label) + '">' + list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>").join("") + "</optgroup>";
     sel.innerHTML = group("Homeric Hymns", D.texts.filter((t) => t.group === "Homeric Hymns")) +
       group("Hesiod", D.texts.filter((t) => t.group === "Hesiod")) +
-      (pasted().length ? group("Pasted texts", pasted()) : "") +
+      pastedGroups().map(([label, list]) => group(label, list)).join("") +
       '<option value="__paste">Paste another text…</option>';
     sel.value = cur;
     const works = [...new Set(allTexts().map((t) => t.work).concat(["Homeric Hymns", "Theogony", "Works and Days", "Shield", "Cypria", "Aethiopis", "Little Iliad", "Iliou Persis", "Nostoi", "Telegony", "Thebaid", "Epigoni", "Catalogue of Women"]))];

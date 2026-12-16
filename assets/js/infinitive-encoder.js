@@ -87,12 +87,21 @@
     return lost ? plural(lost, "infinitive") + " logged on it " + (lost === 1 ? "keeps" : "keep") + " the old spelling; see Encoded Infinitives." : "";
   }
   const allTexts = () => [...TEXTS, ...pasted()];
+  // Texts kept in the team sheet, under the group they name ("Pasted" for one pasted in here).
+  function pastedGroups() {
+    const by = new Map();
+    pasted().slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)).forEach((t) => {
+      const label = !t.group || t.group === "Pasted" ? "Pasted texts" : String(t.group);
+      by.set(label, (by.get(label) || []).concat([t]));
+    });
+    return [...by.entries()];
+  }
   function populateTexts() {
     const sel = $("textSel"), cur = S.text ? S.text.id : "";
     const group = (name, list) => '<optgroup label="' + esc(name) + '">' + list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>").join("") + "</optgroup>";
     sel.innerHTML = group("Homeric Hymns", TEXTS.filter((t) => t.group === "Homeric Hymns")) +
       group("Hesiod", TEXTS.filter((t) => t.group === "Hesiod")) +
-      (pasted().length ? group("Pasted texts", pasted()) : "") +
+      pastedGroups().map(([label, list]) => group(label, list)).join("") +
       '<option value="__paste">Paste another text…</option>';
     sel.value = cur;
     const works = [...new Set(allTexts().map((t) => t.work).concat(["Cypria", "Aethiopis", "Little Iliad", "Iliou Persis", "Nostoi", "Telegony", "Thebaid", "Epigoni", "Catalogue of Women"]))];

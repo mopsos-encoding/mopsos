@@ -8,23 +8,69 @@
  *    vln  one per corrected or checked line: its text, pattern and corrections
  *    vit  one per decision on something in a line (digamma, infinitive, ...)
  *    vwl  one per digamma lexeme whose status the team has set
- *  The infinitive page's own records (inf) are read, never written.
+ *  The infinitive page's own records (inf) are read, never written, and so are
+ *  the texts kept in the team sheet (txt): the fragments, which are not part of
+ *  the public site. scripts/build_verse_data.js --shared prepares them.
  * ========================================================================== */
 (function () {
   "use strict";
   const V = window.VerseEngine;
-  const { $, esc, plural, toast, toGreek, saveFile, csv, createStore } = window.EncoderKit;
+  const { $, esc, plural, hash, toast, toGreek, saveFile, csv, createStore } = window.EncoderKit;
   const DATA = "assets/data/verse/";
   const REVIEW_COST = 2.4, REVIEW_MARGIN = 0.5;
   const strip = V.strip;
 
   const S = { index: null, text: null, lines: [], shown: [], cur: -1, syl: -1, filter: "all", lengths: null };
   const kit = createStore({
-    key: "mopsos-verse-v1", kinds: ["vln", "vit", "vwl", "inf"], url: document.body.dataset.sheetUrl || "",
-    ui: () => ({ textId: S.text && S.text.id, filter: S.filter, line: S.cur >= 0 && S.lines[S.cur] ? S.lines[S.cur].raw.n : "" }),
-    onRemote: () => { if (S.text) { S.lines.forEach(compute); renderAll(); } renderCounts(); refreshPanels(); },
+    key: "mopsos-verse-v1", kinds: ["vln", "vit", "vwl", "inf", "txt"], url: document.body.dataset.sheetUrl || "",
+    ui: () => ({ textId: S.text && S.text.id, filter: S.filter, line: S.cur >= 0 && S.lines[S.cur] ? cite(S.lines[S.cur].raw) : "" }),
+    onRemote: (kinds) => {
+      if (!S.index) return;
+      if (kinds.has("txt")) {
+        populateTexts();
+        const now = S.text && S.text.shared ? shared().find((t) => t.id === S.text.id) : null;
+        if (now && now.lines.length === S.lines.length) { S.text = now; S.lines.forEach((l, i) => { l.raw = now.lines[i]; l.id = lineId(now, l.raw); }); }
+        else if (now) loadText(now.id);
+        // the text this browser had open last time may only have arrived now
+        else if (S.wanted && shared().some((t) => t.id === S.wanted.id)) { const w = S.wanted; S.wanted = null; loadText(w.id, w.line); }
+      }
+      if (S.text) { S.lines.forEach(compute); renderAll(); }
+      renderCounts(); refreshPanels();
+    },
   });
   const store = kit.rows, put = kit.put;
+
+  /* ---- texts kept in the team sheet ---------------------------------------- */
+  // A line of a fragment is cited by its fragment and its number: 23a.12.
+  const cite = (raw) => (raw.f ? raw.f + "." : "") + raw.n;
+  const lineId = (t, raw) => t.id + "|" + (raw.f ? raw.f + "|" : "") + raw.n;
+  const bookOf = (l) => l.raw.f || S.text.book;
+  const CANDIDATES = ["quantitative metathesis", "no third compensatory lengthening", "diectasis"];
+  const arr = (v) => (Array.isArray(v) ? v : []), str = (v) => (v == null ? "" : String(v));
+  // What the build worked out for one line. It comes from the sheet, so every
+  // field is brought to the type the page expects.
+  function annotations(v) {
+    const o = {}, known = new Set(S.index.wau.map((x) => x.id));
+    if (!v || typeof v !== "object") return o;
+    if (typeof v.h === "string") o.h = v.h;
+    o.w = arr(v.w).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && known.has(x[1]));
+    o.c = arr(v.c).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && CANDIDATES.includes(x[1]));
+    o.i = arr(v.i).filter((t) => t && Number.isInteger(t.wi)).map((t) => ({ wi: t.wi, lemma: str(t.lemma), tense: str(t.tense), voice: str(t.voice), conj: str(t.conj), morph: str(t.morph), stem: str(t.stem), src: str(t.src),
+      rep: t.rep ? { n: Number(t.rep.n) || 0, text: str(t.rep.text), refs: arr(t.rep.refs).map(str) } : undefined,
+      fam: arr(t.fam).filter(Array.isArray).map((f) => [str(f[0]), Number(f[1]) || 0, f[2] ? 1 : 0]), att: arr(t.att).map(str) }));
+    if (Number(v.d)) o.d = Number(v.d);
+    return o;
+  }
+  const isShared = (v) => !v.fix && Array.isArray(v.lines) && Array.isArray(v.verse) && v.verse.length === v.lines.length && v.lines.every(Array.isArray);
+  const sharedRecords = () => [...store.txt.values()].filter(isShared).sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+  const shared = () => sharedRecords().map((v) => ({ id: str(v.id), work: str(v.work), book: str(v.book), title: str(v.title), group: str(v.group), shared: true,
+    lines: v.lines.map((x, i) => Object.assign(annotations(v.verse[i]), { n: str(x[0]), t: str(x[1]), q: x[2] ? 1 : 0, f: x[3] ? str(x[3]) : "" })) }));
+  // The text of a line as corrected on the compound or infinitive page, if it was.
+  function fixedText(raw) {
+    if (!S.text || !S.text.shared) return null;
+    const f = store.txt.get("fix" + hash(lineId(S.text, raw)));
+    return f && f.fix && Array.isArray(f.lines) && Array.isArray(f.lines[0]) && typeof f.lines[0][1] === "string" ? f.lines[0][1] : null;
+  }
 
   /* ---- digamma lexemes --------------------------------------------------- */
   const STATUSES = [["certain", "certain"], ["probable", "probable"], ["disputed", "disputed"], ["none", "no digamma"]];
@@ -38,7 +84,9 @@
   function compute(l) {
     const ov = store.vln.get(l.id) || null, raw = l.raw;
     l.ov = ov;
-    l.text = ov && ov.text ? ov.text : raw.t;
+    const fixed = fixedText(raw);
+    l.base = fixed || raw.t;
+    l.text = ov && ov.text ? ov.text : l.base;
     l.textChanged = l.text !== raw.t;
     const hints = {};
     let wau = raw.w || [], inf = raw.i || [], cand = raw.c || [];
@@ -67,7 +115,7 @@
     const words = l.res.words;
     l.inf = inf.filter((t) => words[t.wi]).map((t) => Object.assign({}, t, { form: words[t.wi].form }));
     store.inf.forEach((r) => {
-      if (r.work !== S.text.work || String(r.book) !== String(S.text.book) || String(r.line) !== String(raw.n)) return;
+      if (r.work !== S.text.work || String(r.book) !== String(bookOf(l)) || String(r.line) !== String(raw.n)) return;
       if (r.voice === "m" || r.voice === "e") return;
       const wi = words.findIndex((w) => strip(w.form) === strip(r.form));
       if (wi < 0) return;
@@ -76,7 +124,9 @@
       if (at >= 0) l.inf[at] = Object.assign({}, l.inf[at], mine); else l.inf.push(mine);
     });
     l.review = [];
-    if (!l.res.ok) l.review.push("no scansion");
+    if (raw.q && fixed == null && !(ov && (ov.text || ov.checked))) l.review.push("check reading");
+    if (l.res.incomplete) { /* part of the line is lost: its metre is not in question */ }
+    else if (!l.res.ok) l.review.push("no scansion");
     else {
       const hand = ov && (ov.pat || Object.keys(over.wt || {}).length);
       if (!hand && Math.min(l.res.cost, l.resW && l.resW.ok ? l.resW.cost : l.res.cost) >= REVIEW_COST) l.review.push("costly licence");
@@ -183,24 +233,32 @@
 
   /* ---- texts ---------------------------------------------------------------- */
   function populateTexts() {
-    const groups = ["Iliad", "Odyssey", "Hesiod", "Homeric Hymns"];
-    $("textSel").innerHTML = groups.map((g) => '<optgroup label="' + esc(g) + '">' + S.index.texts.filter((t) => t.group === g).map((t) =>
-      '<option value="' + esc(t.id) + '">' + esc(t.title) + " · " + t.n + " lines" + "</option>").join("") + "</optgroup>").join("");
+    const groups = ["Iliad", "Odyssey", "Hesiod", "Homeric Hymns"], sel = $("textSel"), own = new Map();
+    sharedRecords().forEach((t) => { const g = str(t.group) || "Team texts"; own.set(g, (own.get(g) || []).concat([t])); });
+    sel.innerHTML = groups.map((g) => '<optgroup label="' + esc(g) + '">' + S.index.texts.filter((t) => t.group === g).map((t) =>
+      '<option value="' + esc(t.id) + '">' + esc(t.title) + " · " + t.n + " lines" + "</option>").join("") + "</optgroup>").join("") +
+      [...own.entries()].map(([g, list]) => '<optgroup label="' + esc(g) + '">' + list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.title) + " · " + t.lines.length + " lines</option>").join("") + "</optgroup>").join("");
+    if (S.text) sel.value = S.text.id;
   }
   async function loadText(id, lineNo) {
-    const meta = S.index.texts.find((t) => t.id === id) || S.index.texts[0];
+    const own = shared().find((t) => t.id === id);
+    const meta = own || S.index.texts.find((t) => t.id === id) || S.index.texts[0];
     $("encLoad").hidden = false;
-    try {
+    if (own) {
+      S.text = own;
+      // a line corrected on another page may hold new words, whose lengths are kept apart
+      if (!S.lengths && own.lines.some((raw) => fixedText(raw) != null)) S.lengths = await fetch(DATA + "lengths.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+    } else try {
       const r = await fetch(DATA + meta.id + ".json");
       if (!r.ok) throw new Error(meta.id);
       S.text = await r.json();
     } catch (e) { $("encLoad").hidden = true; toast("That text did not load. Check your connection."); return; }
     $("textSel").value = S.text.id;
-    S.lines = S.text.lines.map((raw, i) => ({ i, raw, id: S.text.id + "|" + raw.n }));
+    S.lines = S.text.lines.map((raw, i) => ({ i, raw, id: lineId(S.text, raw) }));
     S.lines.forEach(compute);
     S.cur = -1; S.syl = -1;
     renderAll();
-    const at = lineNo ? S.lines.findIndex((l) => String(l.raw.n) === String(lineNo)) : -1;
+    const at = lineNo ? S.lines.findIndex((l) => cite(l.raw) === String(lineNo)) : -1;
     openLine(at >= 0 && S.shown.includes(at) ? at : (S.shown.length ? S.shown[0] : -1), true);
     $("encLoad").hidden = true;
     kit.save();
@@ -226,15 +284,18 @@
     html += esc(res.text.slice(at));
     const answered = l.items.filter((it) => it.rec).length;
     const chips = l.review.map((r) => '<span class="vs-chip vs-warn">' + esc(r) + "</span>").join("") +
-      (l.checked ? '<span class="vs-chip vs-done">checked</span>' : "") + (l.changed ? '<span class="vs-chip">changed</span>' : "") +
+      (res.incomplete ? '<span class="vs-chip">incomplete line</span>' : "") + (l.checked ? '<span class="vs-chip vs-done">checked</span>' : "") + (l.changed ? '<span class="vs-chip">changed</span>' : "") +
       (answered ? '<span class="vs-chip">' + plural(answered, "answer") + "</span>" : "");
     return '<div class="enc-ln vs-ln' + (l.i === S.cur ? " cur" : "") + '" data-i="' + l.i + '"><span class="enc-no">' + esc(l.raw.n) + '</span><span class="enc-tx">' + html +
-      '<span class="vs-meta"><span class="vs-marks">' + (res.ok ? esc(V.scansionString(res)) : "no scansion") + "</span>" + chips + "</span></span></div>";
+      '<span class="vs-meta"><span class="vs-marks">' + (res.ok ? esc(V.scansionString(res)) : res.incomplete ? "" : "no scansion") + "</span>" + chips + "</span></span></div>";
   }
   function renderReader() {
     const f = (Object.prototype.hasOwnProperty.call(FILTERS, S.filter) && FILTERS[S.filter]) || FILTERS.all;
     S.shown = S.lines.filter(f).map((l) => l.i);
-    $("lines").innerHTML = S.shown.length ? S.shown.map((i) => lineHtml(S.lines[i])).join("") : '<p class="help" style="margin:.4rem;">No line of this text fits.</p>';
+    $("lines").innerHTML = S.shown.length ? S.shown.map((i, at) => {
+      const l = S.lines[i], f = l.raw.f;
+      return (f && (at === 0 || S.lines[S.shown[at - 1]].raw.f !== f) ? '<div class="enc-frag">Fragment ' + esc(f) + "</div>" : "") + lineHtml(l);
+    }).join("") : '<p class="help" style="margin:.4rem;">No line of this text fits.</p>';
   }
   function renderLineRow(l) {
     const el = $("lines").querySelector('[data-i="' + l.i + '"]');
@@ -332,8 +393,8 @@
     if (!l) { body.innerHTML = '<p class="help">Choose a line on the left.</p>'; foot.innerHTML = ""; return; }
     const res = l.res, ov = l.ov || {};
     const sec = l.raw.u ? S.index.sections.find((x) => x.id === l.raw.u) : null;
-    let html = '<div class="vs-desk"><p class="scan-ref">' + esc(S.text.title + "." + l.raw.n) + (sec ? " · " + esc(sec.label) : "") + (l.raw.d ? " · " + l.raw.d + "% of the words repeat elsewhere" : "") + "</p>";
-    html += '<div class="scan-line"><div class="scan-greek">' + esc(l.text) + "</div>" + (res.ok ? sylGrid(l) : '<p class="cmp-warn">The page found no scansion for this line. Correct the text, or set the weights by hand.</p>') + "</div>";
+    let html = '<div class="vs-desk"><p class="scan-ref">' + esc(S.text.title + (l.raw.f ? ", fr. " : ".") + cite(l.raw)) + (sec ? " · " + esc(sec.label) : "") + (l.raw.d ? " · " + l.raw.d + "% of the words repeat elsewhere" : "") + "</p>";
+    html += '<div class="scan-line"><div class="scan-greek">' + esc(l.text) + "</div>" + (res.ok ? sylGrid(l) : res.incomplete ? '<p class="help">Part of this line is lost, so it is not scanned. Restore the missing words under Text and it is scanned at once.</p>' : '<p class="cmp-warn">The page found no scansion for this line. Correct the text, or set the weights by hand.</p>') + "</div>";
     if (res.ok) {
       const lic = res.licences.map((x) => x.what + " (" + sylText(l, res.sylls[x.syl]) + ")");
       html += '<p class="help" style="margin:.4rem 0 .2rem;">' + (lic.length ? "Licences: " + esc(lic.join("; ")) + "." : "No licence needed.") +
@@ -356,7 +417,7 @@
     else if (res.ok) html += '<p class="help">Nothing in this line needs a decision.</p>';
     body.innerHTML = html + "</div>";
     foot.innerHTML = '<div class="btn-row"><button class="btn btn-primary" id="primary" type="button">' + (l.checked ? "Checked · next line" : "Mark checked · next line") + '</button><button class="btn" data-act="next" type="button">Skip</button>' +
-      (l.textChanged ? '<button class="btn" data-act="restore" type="button">Restore the text</button>' : "") + (l.ov ? '<button class="btn btn-warn" data-act="reset" type="button">Undo every change to this line</button>' : "") + "</div>" +
+      (ov.text ? '<button class="btn" data-act="restore" type="button">Restore the text</button>' : "") + (l.ov ? '<button class="btn btn-warn" data-act="reset" type="button">Undo every change to this line</button>' : "") + "</div>" +
       '<p class="help enc-keys"><kbd>Enter</kbd> checked and next · <kbd>N</kbd> next · <kbd>B</kbd> back</p>';
   }
 
@@ -366,10 +427,10 @@
     change(ov);
     ["q", "div", "syn", "wt"].forEach((k) => { ov[k] = cleanMap(ov[k]); if (!Object.keys(ov[k]).length) delete ov[k]; });
     ["text", "pat", "note", "checked"].forEach((k) => { if (!ov[k]) delete ov[k]; });
-    if (ov.text === l.raw.t) delete ov.text;
+    if (ov.text === l.base) delete ov.text;
     const empty = !Object.keys(ov).filter((k) => !["text_id", "work", "book", "line", "base", "feet", "weights"].includes(k)).length;
     if (empty) { put("vln", l.id, null); compute(l); return; }
-    Object.assign(ov, { text_id: S.text.id, work: S.text.work, book: S.text.book, line: l.raw.n, base: l.raw.t });
+    Object.assign(ov, { text_id: S.text.id, work: S.text.work, book: bookOf(l), line: l.raw.n, base: l.base });
     store.vln.set(l.id, ov);          // so the next scan sees it
     compute(l);
     ov.feet = l.res.ok ? l.res.pat : "";
@@ -388,7 +449,7 @@
     if (!Object.keys(rec).length) { put("vit", it.id, null); it.rec = null; }
     else {
       const w = l.res.words[it.wi];
-      Object.assign(rec, { text_id: S.text.id, work: S.text.work, book: S.text.book, line: l.raw.n, type: it.type, word: it.wi != null ? it.wi + 1 : "", form: it.form, machine: it.machine,
+      Object.assign(rec, { text_id: S.text.id, work: S.text.work, book: bookOf(l), line: l.raw.n, type: it.type, word: it.wi != null ? it.wi + 1 : "", form: it.form, machine: it.machine,
         what: it.what || (it.type === "digamma" ? wauHead(it.lex) : it.type === "infinitive" ? [it.tok.lemma, it.ending, it.sig].join(" · ") : it.syl != null ? sylText(l, l.res.sylls[it.syl]) : "") });
       if (it.type === "infinitive") {
         rec.alternatives = it.nec.map((x) => x.shown + ": " + x.verdict).join("; ");
@@ -430,8 +491,11 @@
   $("showSel").addEventListener("change", (e) => { S.filter = e.target.value; renderReader(); renderTally(); if (!S.shown.includes(S.cur)) openLine(S.shown.length ? S.shown[0] : -1, true); else openLine(S.cur, true); });
   $("goLine").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
-    const at = S.lines.findIndex((l) => String(l.raw.n) === e.target.value.trim());
-    if (at < 0) { toast("This text has no line " + e.target.value.trim() + "."); return; }
+    // In a text of fragments "23a.12" is a line and "23a" the start of a fragment.
+    const typed = e.target.value.trim().replace(/^fr\.?\s*/i, "").replace(/\s+/g, ".");
+    let at = S.lines.findIndex((l) => cite(l.raw) === typed);
+    if (at < 0) at = S.lines.findIndex((l) => l.raw.f && l.raw.f === typed);
+    if (at < 0) { toast("This text has no " + (S.text.shared ? "fragment or " : "") + "line " + typed + "."); return; }
     if (!S.shown.includes(at)) { S.filter = "all"; $("showSel").value = "all"; renderReader(); renderTally(); }
     openLine(at, true);
     e.target.blur();
@@ -478,7 +542,7 @@
     else if (act === "reset") {
       const was = l.ov;
       put("vln", l.id, null); compute(l); afterLineChange(l);
-      toast("Changes to line " + l.raw.n + " undone.", () => { put("vln", l.id, was); compute(l); afterLineChange(l); });
+      toast("Changes to line " + cite(l.raw) + " undone.", () => { put("vln", l.id, was); compute(l); afterLineChange(l); });
     }
   });
   document.addEventListener("keydown", (e) => {
@@ -552,6 +616,8 @@
     populateTexts();
     renderCounts();
     kit.start();
+    // a text of the team sheet that is not in this browser yet opens once it arrives
+    if (saved.textId && !index.texts.some((t) => t.id === saved.textId) && !shared().some((t) => t.id === saved.textId)) S.wanted = { id: saved.textId, line: saved.line };
     return loadText(saved.textId || "hh-2", saved.line);
   }).catch(() => {
     $("encLoad").outerHTML = '<p class="cmp-warn">The texts did not load. Check your connection and reload the page.</p>';

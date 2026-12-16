@@ -51,6 +51,22 @@
   const patternPrior = (p) => 0.15 * Math.log10(192 / PATTERN_FREQ[p]);
 
   /* ---- words and letters ------------------------------------------------ */
+  // Editorial signs that can stand inside a word: they are skipped, not word ends.
+  const SIGN = /[\[\]{}⟨⟩⟦⟧⸤⸥₍₎<>_]/, SIGNS = /[\[\]{}⟨⟩⟦⟧⸤⸥₍₎<>_\u0323]/g;
+  const LETTER_NEXT = /^[\[\]{}⟨⟩⟦⟧⸤⸥₍₎<>_]+[\u0370-\u03ff\u1f00-\u1fff\u0300-\u036f]/;
+  const GREEK = /[\u0370-\u03ff\u1f00-\u1fff]/;
+  /* A line of a fragment that has lost some of its words cannot be scanned. Lost:
+   * a break with nothing restored at either end of the line, a dot standing for a
+   * letter, a metrical sign for a syllable, an empty pair of brackets, a wide gap
+   * after a bracket, a word cut by a hyphen, or no Greek at all ("desunt versus duo"). */
+  function incomplete(text) {
+    const t = String(text == null ? "" : text);
+    if (!GREEK.test(t)) return true;
+    const open = t.lastIndexOf("["), first = t.indexOf("["), shut = t.indexOf("]");
+    if (open >= 0 && t.indexOf("]", open) < 0 && !GREEK.test(t.slice(open))) return true;
+    if (shut >= 0 && (first < 0 || first > shut) && !GREEK.test(t.slice(0, shut))) return true;
+    return /(?:^|[\s\[⟨])\./.test(t) || /[⏑–]/.test(t) || /\[[^\]\u0370-\u03ff\u1f00-\u1fff]*\]|⟨\s*⟩/.test(t) || /\[\s{3,}/.test(t) || /-[\s\]]*$/.test(t);
+  }
   function tokenize(text) {
     const t = String(text == null ? "" : text).normalize("NFC");
     const words = [];
@@ -66,6 +82,8 @@
         if (cur && cur.letters.length) cur.letters[cur.letters.length - 1].marks += c;
       } else if (APOS.includes(c)) {
         if (cur) { cur.elided = true; close(i + c.length); } else aph = true;
+      } else if (cur && SIGN.test(c) && LETTER_NEXT.test(t.slice(i))) {
+        // inside a word: skipped
       } else {
         close(i);
         aph = false;
@@ -80,6 +98,7 @@
       // A stray smooth breathing on a final consonant is an elision mark.
       if (last && !VOW.includes(last.ch) && last.ch !== "ρ" && last.marks.includes("̓")) w.elided = true;
       w.form = t.slice(w.s, w.e);
+      if (SIGN.test(w.form) || w.form.normalize("NFD").includes("\u0323")) w.form = w.form.normalize("NFD").replace(SIGNS, "").normalize("NFC");
     });
     return { text: t, words };
   }
@@ -434,8 +453,10 @@
   function analyze(text, options_) {
     const opts = options_ || {};
     const L = prepare(text, opts);
-    const fits = (opts.pat ? [opts.pat] : PATTERNS).map((p) => fit(L, p)).filter(Boolean).sort((x, y) => x.cost - y.cost);
-    const res = { text: L.tk.text, words: L.tk.words, nuclei: L.N, ok: fits.length > 0, pat: "", cost: INF, margin: 0, ranked: fits.map((f) => ({ pat: f.pat, cost: Math.round(f.cost * 100) / 100 })) };
+    // A hexameter has at least twelve syllables, so a shorter line is part of one.
+    const lost = incomplete(L.tk.text) || L.N.length < 12;
+    const fits = (lost ? [] : opts.pat ? [opts.pat] : PATTERNS).map((p) => fit(L, p)).filter(Boolean).sort((x, y) => x.cost - y.cost);
+    const res = { text: L.tk.text, words: L.tk.words, nuclei: L.N, ok: fits.length > 0, incomplete: lost, pat: "", cost: INF, margin: 0, ranked: fits.map((f) => ({ pat: f.pat, cost: Math.round(f.cost * 100) / 100 })) };
     if (!fits.length) { res.sylls = []; res.licences = []; res.measures = null; res.sites = []; return res; }
     const top = fits[0];
     Object.assign(res, build(L, top, L.tk.text.length));
@@ -577,7 +598,7 @@
   }
   function weights(res) { return res.sylls.map((s) => s.w).join(""); }
 
-  const api = { analyze, tokenize, strip, plain, PATTERNS, wauVerdict, scansionString, weights, COST, infinitiveAlternatives, necessity, signature, endingOf };
+  const api = { analyze, incomplete, tokenize, strip, plain, PATTERNS, wauVerdict, scansionString, weights, COST, infinitiveAlternatives, necessity, signature, endingOf };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.VerseEngine = api;
 })(typeof window !== "undefined" ? window : globalThis);
