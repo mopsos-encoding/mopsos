@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   const I = window.InfinitiveEngine, C = window.CompoundEngine;
-  const { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations } = window.EncoderKit;
+  const { $, esc, plural, brace, marked, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations } = window.EncoderKit;
   const translations = createTranslations($("lines"));
   const strip = I.strip;
   const TENSES = [["p", "present"], ["a", "aorist"], ["f", "future"], ["r", "perfect"], ["t", "future perfect"]];
@@ -199,15 +199,14 @@
     const box = $("lines");
     let html = "";
     S.lines.forEach((l, li) => {
-      let out = "", p = 0, any = false;
-      l.toks.forEach((t, ti) => {
+      let any = false;
+      const words = l.toks.map((t, ti) => {
         const cls = wordClass(l, t, li, ti);
         if (/ (new|known|check)/.test(cls)) any = true;
-        out += esc(l.s.slice(p, t.start));
-        out += '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">' + esc(l.s.slice(t.start, t.end)) + "</span>";
-        p = t.end;
+        return { s: t.start, e: t.end, open: '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">', close: "</span>" };
       });
-      out += esc(l.s.slice(p));
+      const near = (k) => (S.lines[k] && S.lines[k].book === l.book ? S.lines[k].s : null);
+      const out = marked(l.s, words, brace(near(li - 1), l.s, near(li + 1)));
       const onScreen = !(S.onlyTodo && !any && !l.flag);
       if (onScreen) html += fixes.row(l, li, out);
       html += translations.after(S.text.id, S.lines, li, onScreen);
@@ -444,7 +443,7 @@
   function contextHtml() {
     if (F.typed || !S.flat[S.pos]) return "";
     const f = S.flat[S.pos], l = S.lines[f.li], t = l.toks[f.ti];
-    return '<p class="enc-ctx">' + esc(l.s.slice(0, t.start)) + "<mark>" + esc(t.form) + "</mark>" + esc(l.s.slice(t.end)) + "</p>";
+    return '<p class="enc-ctx">' + marked(l.s, [{ s: t.start, e: t.end, open: "<mark>", close: "</mark>", html: esc(t.form) }]) + "</p>";
   }
   function propsHtml() {
     if (!F.props.length) return "";

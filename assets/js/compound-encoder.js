@@ -5,7 +5,7 @@
 (function () {
   "use strict";
   const E = window.CompoundEngine;
-  const { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations } = window.EncoderKit;
+  const { $, esc, plural, brace, marked, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations } = window.EncoderKit;
   const translations = createTranslations($("lines"));
   let D = null, ix = null;
   const CATS = [["n", "noun"], ["a", "adjective"], ["a/n", "adjective or noun"], ["v", "verb"], ["d", "adverb"], ["r", "preposition"], ["m", "numeral"], ["p", "pronoun"], ["u", "uncertain"]];
@@ -197,15 +197,14 @@
     const box = $("lines");
     let html = "";
     S.lines.forEach((l, li) => {
-      let out = "", p = 0, any = false;
-      l.toks.forEach((t, ti) => {
+      let any = false;
+      const words = l.toks.map((t, ti) => {
         const cls = wordClass(l, t, li, ti);
         if (/ (new|known|check)/.test(cls)) any = true;
-        out += esc(l.s.slice(p, t.start));
-        out += '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">' + esc(l.s.slice(t.start, t.end)) + "</span>";
-        p = t.end;
+        return { s: t.start, e: t.end, open: '<span class="' + cls + '" data-l="' + li + '" data-t="' + ti + '">', close: "</span>" };
       });
-      out += esc(l.s.slice(p));
+      const near = (k) => (S.lines[k] && S.lines[k].book === l.book ? S.lines[k].s : null);
+      const out = marked(l.s, words, brace(near(li - 1), l.s, near(li + 1)));
       const onScreen = !(S.onlyTodo && !any && !l.flag);
       if (onScreen) html += fixes.row(l, li, out);
       html += translations.after(S.text.id, S.lines, li, onScreen);
@@ -330,7 +329,7 @@
   function contextHtml() {
     if (!F.att || F.typed || !S.flat[S.pos] || F.att.doc !== S.text.id) return "";
     const f = S.flat[S.pos], l = S.lines[f.li], t = l.toks[f.ti];
-    return '<p class="enc-ctx">' + esc(l.s.slice(0, t.start)) + "<mark>" + esc(l.s.slice(t.start, t.end)) + "</mark>" + esc(l.s.slice(t.end)) + "</p>";
+    return '<p class="enc-ctx">' + marked(l.s, [{ s: t.start, e: t.end, open: "<mark>", close: "</mark>" }]) + "</p>";
   }
   const catOptions = (v) => '<option value=""></option>' + CATS.map(([k, l]) => '<option value="' + esc(k) + '"' + (k === v ? " selected" : "") + ">" + esc(l) + "</option>").join("");
   const subOptions = (v) => SUBS.map((s) => '<option value="' + esc(s) + '"' + (s === v ? " selected" : "") + ">" + esc(s || "(none)") + "</option>").join("");

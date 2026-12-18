@@ -13,6 +13,42 @@ window.EncoderKit = (function () {
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const plural = (n, one, many) => n + " " + (n === 1 ? one : (many || one + "s"));
 
+  /* Two signs the team uses for what a keyboard cannot show: letters between two _
+   * are underlined in the edition, and a line that starts with $ stands under an
+   * open curly brace, one brace for a run of such lines. The engines skip both
+   * signs; these two functions draw them. */
+  const BRACED = /^\s*\$/;
+  // The brace piece of a line, from the lines on either side (null for a line of
+  // another fragment or none).
+  function brace(prev, text, next) {
+    if (!BRACED.test(text || "")) return "";
+    const up = prev != null && BRACED.test(prev), down = next != null && BRACED.test(next);
+    return up && down ? "⎪" : up ? "⎩" : down ? "⎧" : "{";
+  }
+  // The line as HTML. words: [{s, e, open, close, html}] by position in the text,
+  // where open and close are the markup put around the word and html, if given,
+  // is shown in place of the word.
+  function marked(text, words, piece) {
+    text = String(text == null ? "" : text);
+    const lead = BRACED.exec(text), from = lead ? lead[0].length : 0;
+    const pairs = (text.slice(from).match(/_/g) || []).length % 2 === 0;
+    let u = false, at = from, html = lead ? '<span class="enc-brace" title="Under a curly brace in the edition">' + (piece || "{") + "</span>" : "";
+    const part = (a, b) => {
+      let out = "", run = "";
+      const flush = () => { if (run) out += u ? "<u>" + esc(run) + "</u>" : esc(run); run = ""; };
+      for (const ch of text.slice(a, b)) { if (ch === "_" && pairs) { flush(); u = !u; } else run += ch; }
+      flush();
+      return out;
+    };
+    (words || []).forEach((w) => {
+      if (w.e <= at) return;
+      const s = Math.max(at, w.s), before = part(at, s), inner = part(s, w.e);
+      html += before + (w.open || "") + (w.html != null ? w.html : inner) + (w.close || "");
+      at = w.e;
+    });
+    return html + part(at, text.length);
+  }
+
   function hash(str) {
     let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
     for (let i = 0; i < str.length; i++) {
@@ -492,5 +528,5 @@ window.EncoderKit = (function () {
     function markBackedUp() { unbacked = 0; saveNow(); }
     return { rows, url, put, save, saveNow, load, start, refresh, markBackedUp };
   }
-  return { $, esc, plural, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations };
+  return { $, esc, plural, brace, marked, hash, toGreek, toast, saveFile, copy, csv, createStore, createTranslations, createLineFixes, parsePasted, loadTranslations };
 })();

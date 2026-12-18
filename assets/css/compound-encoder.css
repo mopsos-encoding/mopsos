@@ -20,6 +20,9 @@
 .enc-ln { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr); gap: .45rem; font-family: var(--greek); font-size: 1.16rem; line-height: 1.62; }
 .enc-no { font-family: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; font-size: .74rem; line-height: 1.95rem; color: var(--muted); text-align: right; user-select: none; }
 .enc-tx { min-width: 0; overflow-wrap: anywhere; }
+/* The team's signs: _letters_ underlined in the edition, a line starting with $ under a curly brace. */
+.enc-tx u, .enc-ctx u, .scan-greek u { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .18em; }
+.enc-brace { display: inline-block; min-width: .7em; margin-right: .2em; font-family: "Segoe UI Symbol", "DejaVu Sans", serif; cursor: help; user-select: none; }
 /* Correcting a line. Edit lies over the end of the line and shows on hover, so
    it takes no width from the verse; a flagged line keeps its mark in view. */
 .enc-ln.has-tools { position: relative; }

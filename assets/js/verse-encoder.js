@@ -15,7 +15,7 @@
 (function () {
   "use strict";
   const V = window.VerseEngine;
-  const { $, esc, plural, hash, toast, toGreek, saveFile, csv, createStore } = window.EncoderKit;
+  const { $, esc, plural, brace, marked, hash, toast, toGreek, saveFile, csv, createStore } = window.EncoderKit;
   const DATA = "assets/data/verse/";
   const REVIEW_COST = 2.4, REVIEW_MARGIN = 0.5;
   const strip = V.strip;
@@ -272,16 +272,18 @@
     bridge: (l) => l.res.ok && ((l.res.measures.wernicke && l.res.measures.wernicke.breach && !l.res.measures.wernicke.appositive) || (l.res.measures.hermann && !l.res.measures.hermann.softened)),
     changed: (l) => l.changed,
   };
+  // The brace piece of a line, from its neighbours in the same fragment.
+  function bracePiece(l) {
+    const near = (k) => (S.lines[k] && S.lines[k].raw.f === l.raw.f ? S.lines[k].text : null);
+    return brace(near(l.i - 1), l.text, near(l.i + 1));
+  }
   function lineHtml(l) {
     const res = l.res, wau = new Set(l.wau.map((x) => x[0])), inf = new Set(l.inf.map((t) => t.wi));
-    let html = "", at = 0;
-    res.words.forEach((w) => {
-      html += esc(res.text.slice(at, w.s));
+    const words = res.words.map((w) => {
       const cls = (wau.has(w.i) ? " vw-wau" : "") + (inf.has(w.i) ? " vw-inf" : "");
-      html += cls ? '<span class="w' + cls + '">' + esc(res.text.slice(w.s, w.e)) + "</span>" : esc(res.text.slice(w.s, w.e));
-      at = w.e;
+      return cls ? { s: w.s, e: w.e, open: '<span class="w' + cls + '">', close: "</span>" } : { s: w.s, e: w.e };
     });
-    html += esc(res.text.slice(at));
+    const html = marked(res.text, words, bracePiece(l));
     const answered = l.items.filter((it) => it.rec).length;
     const chips = l.review.map((r) => '<span class="vs-chip vs-warn">' + esc(r) + "</span>").join("") +
       (res.incomplete ? '<span class="vs-chip">incomplete line</span>' : "") + (l.checked ? '<span class="vs-chip vs-done">checked</span>' : "") + (l.changed ? '<span class="vs-chip">changed</span>' : "") +
@@ -394,7 +396,7 @@
     const res = l.res, ov = l.ov || {};
     const sec = l.raw.u ? S.index.sections.find((x) => x.id === l.raw.u) : null;
     let html = '<div class="vs-desk"><p class="scan-ref">' + esc(S.text.title + (l.raw.f ? ", fr. " : ".") + cite(l.raw)) + (sec ? " · " + esc(sec.label) : "") + (l.raw.d ? " · " + l.raw.d + "% of the words repeat elsewhere" : "") + "</p>";
-    html += '<div class="scan-line"><div class="scan-greek">' + esc(l.text) + "</div>" + (res.ok ? sylGrid(l) : res.incomplete ? '<p class="help">Part of this line is lost, so it is not scanned. Restore the missing words under Text and it is scanned at once.</p>' : '<p class="cmp-warn">The page found no scansion for this line. Correct the text, or set the weights by hand.</p>') + "</div>";
+    html += '<div class="scan-line"><div class="scan-greek">' + marked(l.text, [], bracePiece(l)) + "</div>" + (res.ok ? sylGrid(l) : res.incomplete ? '<p class="help">Part of this line is lost, so it is not scanned. Restore the missing words under Text and it is scanned at once.</p>' : '<p class="cmp-warn">The page found no scansion for this line. Correct the text, or set the weights by hand.</p>') + "</div>";
     if (res.ok) {
       const lic = res.licences.map((x) => x.what + " (" + sylText(l, res.sylls[x.syl]) + ")");
       html += '<p class="help" style="margin:.4rem 0 .2rem;">' + (lic.length ? "Licences: " + esc(lic.join("; ")) + "." : "No licence needed.") +
